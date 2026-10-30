@@ -23,6 +23,8 @@ limited to the minimum required.
 - Gmail access is read-only and the user starts each scan.
 - The first scan begins at a date chosen during setup. Later scans resume from
   the last successfully completed checkpoint through the scan time.
+- The initial date can be edited until the first successful scan; afterward it
+  is locked so it cannot be confused with the active checkpoint.
 - Fetched messages and unreviewed candidates are preserved locally. Gmail
   message IDs are used for deduplication.
 - An incomplete or failed scan must not advance the checkpoint.
@@ -84,12 +86,13 @@ The API should continue binding only to loopback. Gmail, Gemini, and workbook
 libraries should be behind adapters so their provider-specific details do not
 leak into the UI or application workflows.
 
-The current implementation includes local scan-date setup, scan orchestration
-through an injectable paged-message source, checkpoint handling, startup
-recovery, and a basic setup/scan-status UI. The real Gmail source, Gemini
-extraction, candidate-review UI, and workbook adapter are still future slices.
-Until Gmail is configured, the scan endpoint explicitly reports that it did
-not scan any messages.
+The current implementation includes editable local scan-date setup until its
+first successful scan, Gmail read-only OAuth, scan orchestration through an
+injectable paged-message source, checkpoint handling, startup recovery, and a
+basic setup/scan-status UI. The real Gmail source, Gemini extraction,
+candidate-review UI, and workbook adapter are still future slices. Until Gmail
+message retrieval is implemented, the scan endpoint explicitly reports that
+it did not scan any messages.
 
 ### Responsibilities
 

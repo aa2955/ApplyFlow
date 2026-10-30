@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { GmailOAuthService } from "../src/auth/gmail-oauth.js";
 import {
   openLocalStore,
   type LocalStore,
@@ -48,10 +49,53 @@ describe("API", () => {
   it("returns an API status", async () => {
     const app = createApp();
     apps.push(app);
-    const response = await app.inject({ method: "GET", url: "/api/health" });
+    const [healthResponse, gmailResponse] = await Promise.all([
+      app.inject({ method: "GET", url: "/api/health" }),
+      app.inject({ method: "GET", url: "/api/gmail/status" }),
+    ]);
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ status: "ok" });
+    expect(healthResponse.statusCode).toBe(200);
+    expect(healthResponse.json()).toEqual({ status: "ok" });
+    expect(gmailResponse.statusCode).toBe(200);
+    expect(gmailResponse.json()).toEqual({
+      available: false,
+      scanAvailable: false,
+      status: "unconfigured",
+    });
+  });
+
+  it("rejects an invalid Gmail account email before starting OAuth", async () => {
+    const app = createApp({
+      gmailOAuth: new GmailOAuthService(
+        { clientId: "client-id", clientSecret: "client-secret" },
+        {
+          async read() {
+            return null;
+          },
+          async write() {},
+          async delete() {
+            return false;
+          },
+        },
+        () => {
+          throw new Error(
+            "OAuth client should not be created for invalid input.",
+          );
+        },
+      ),
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/gmail/oauth/start",
+      payload: { email: "not-an-email" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: "Enter a valid email address for the Google sign-in hint.",
+    });
   });
 
   it("saves the initial scan date and returns a conflict if setup is repeated", async () => {
@@ -74,6 +118,50 @@ describe("API", () => {
       payload: { initialScanAt },
     });
     expect(repeatedResponse.statusCode).toBe(409);
+  });
+
+  it("updates the initial scan date before the first successful scan", async () => {
+    const app = createTestApp();
+    await app.inject({
+      method: "POST",
+      url: "/api/settings",
+      payload: { initialScanAt },
+    });
+
+    const response = await app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { initialScanAt: "2026-09-15T00:00:00.000Z" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().settings).toMatchObject({
+      initialScanAt: "2026-09-15T00:00:00.000Z",
+      lastSuccessfulScanEndAt: null,
+    });
+  });
+
+  it("rejects initial scan date edits after the first successful scan", async () => {
+    const app = createTestApp();
+    store?.initializeSettings(initialScanAt, message.receivedAt);
+    store?.beginScan({
+      id: "successful-scan",
+      startedAt: message.receivedAt,
+      windowStart: initialScanAt,
+      windowEnd: "2026-10-29T13:00:00.000Z",
+    });
+    store?.completeScan("successful-scan", "2026-10-29T13:01:00.000Z");
+
+    const response = await app.inject({
+      method: "PUT",
+      url: "/api/settings",
+      payload: { initialScanAt: "2026-09-15T00:00:00.000Z" },
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toContain(
+      "locked after the first successful scan",
+    );
   });
 
   it("runs a paged scan, persists messages, and advances the checkpoint on success", async () => {

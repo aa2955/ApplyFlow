@@ -6,17 +6,95 @@ import {
   ScanService,
   type MessagePageSource,
 } from "./scans/scan-service.js";
-import type { LocalStore } from "./storage/local-store.js";
+import {
+  AuthorizationInProgressError,
+  InvalidGmailAddressError,
+  GmailOAuthService,
+} from "./auth/gmail-oauth.js";
+import {
+  InitialScanDateEditError,
+  type LocalStore,
+} from "./storage/local-store.js";
 
 export interface AppOptions {
   store?: LocalStore;
   messagePageSource?: MessagePageSource;
+  gmailOAuth?: GmailOAuthService | null;
 }
 
 export function createApp(options: AppOptions = {}) {
   const app = Fastify({ logger: true });
 
   app.get("/api/health", async () => ({ status: "ok" }));
+
+  app.get("/api/gmail/status", async () => {
+    if (!options.gmailOAuth) {
+      return {
+        available: false,
+        scanAvailable: Boolean(options.messagePageSource),
+        status: "unconfigured" as const,
+      };
+    }
+
+    return {
+      ...(await options.gmailOAuth.getStatus()),
+      scanAvailable: Boolean(options.messagePageSource),
+    };
+  });
+
+  app.post<{ Body: { email?: string } }>(
+    "/api/gmail/oauth/start",
+    async (request, reply) => {
+      if (!options.gmailOAuth) {
+        return reply.code(503).send({
+          error:
+            "Gmail OAuth is not configured. Add your local OAuth client settings and restart ApplyFlow.",
+        });
+      }
+
+      try {
+        if (typeof request.body?.email !== "string") {
+          throw new InvalidGmailAddressError();
+        }
+        return await options.gmailOAuth.startAuthorization(request.body.email);
+      } catch (error) {
+        if (error instanceof InvalidGmailAddressError) {
+          return reply.code(400).send({ error: error.message });
+        }
+        if (error instanceof AuthorizationInProgressError) {
+          return reply.code(409).send({ error: error.message });
+        }
+        return reply.code(502).send({
+          error:
+            "Could not start Gmail authorization. Check the local OAuth configuration and try again.",
+        });
+      }
+    },
+  );
+
+  app.post("/api/gmail/disconnect", async (_request, reply) => {
+    if (!options.gmailOAuth) {
+      return reply.code(503).send({
+        error: "Gmail OAuth is not configured.",
+      });
+    }
+
+    try {
+      await options.gmailOAuth.disconnect();
+      return { status: "disconnected" as const };
+    } catch {
+      return reply.code(502).send({
+        error:
+          "Google could not revoke the Gmail connection. The local credential was kept so you can retry.",
+      });
+    }
+  });
+
+  if (options.gmailOAuth) {
+    app.addHook("onClose", async () => {
+      options.gmailOAuth?.close();
+    });
+  }
 
   if (options.store) {
     const store = options.store;
@@ -59,6 +137,40 @@ export function createApp(options: AppOptions = {}) {
         }
 
         return reply.code(201).send({ settings: store.getSettings() });
+      },
+    );
+
+    app.put<{ Body: { initialScanAt?: string } }>(
+      "/api/settings",
+      async (request, reply) => {
+        const { initialScanAt } = request.body ?? {};
+        if (typeof initialScanAt !== "string") {
+          return reply
+            .code(400)
+            .send({ error: "Provide an initial scan date." });
+        }
+        if (!store.getSettings()) {
+          return reply
+            .code(404)
+            .send({ error: "Save an initial scan date before editing it." });
+        }
+
+        try {
+          store.updateInitialScanAt(initialScanAt, new Date().toISOString());
+        } catch (error) {
+          if (error instanceof InitialScanDateEditError) {
+            return reply.code(409).send({ error: error.message });
+          }
+          if (
+            error instanceof Error &&
+            error.message.includes("initialScanAt")
+          ) {
+            return reply.code(400).send({ error: error.message });
+          }
+          throw error;
+        }
+
+        return { settings: store.getSettings() };
       },
     );
 
