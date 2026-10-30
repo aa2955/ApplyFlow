@@ -19,6 +19,7 @@ interface ScanRun {
 interface GmailStatus {
   available: boolean;
   scanAvailable: boolean;
+  geminiConfigured: boolean;
   status:
     "unconfigured" | "disconnected" | "authorizing" | "connected" | "error";
 }
@@ -556,14 +557,24 @@ export default function App() {
           {gmailStatus?.status === "connected"
             ? gmailStatus.scanAvailable
               ? "Scans only run when you ask. ApplyFlow will not change your workbook without approval."
-              : "Gmail message retrieval is not available in this setup. No emails will be scanned."
+              : gmailStatus.geminiConfigured
+                ? "Gmail message retrieval is not available in this setup. No emails will be scanned."
+                : "Add GEMINI_API_KEY to apps/server/.env.local and restart ApplyFlow to enable extraction."
             : "Connect Gmail to enable scanning. Scans will only run when you ask."}
+        </p>
+
+        <p className="field-help scan-help">
+          When you scan, ApplyFlow first filters messages locally and sends only
+          likely job-application email text (up to 8,000 characters) to Gemini
+          for extraction. Attachments and unrelated messages are not sent.
+          Gemini free-tier data handling and quotas apply; this is accepted for
+          the prototype and must be revisited before production.
         </p>
 
         {isScanning && (
           <p className="inline-status" role="status">
             Scan in progress. Your saved checkpoint will update only after all
-            fetched pages are safely stored.
+            fetched messages and extraction results are safely stored.
           </p>
         )}
         {error && (
@@ -591,8 +602,8 @@ export default function App() {
       </section>
 
       <p className="privacy-note">
-        Gmail connection is read-only. Message review and workbook export are
-        being built separately; this build does not modify your workbook.
+        Gmail access is read-only. Review candidates before any workbook
+        changes; this build does not modify your workbook.
       </p>
     </main>
   );

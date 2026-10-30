@@ -89,9 +89,11 @@ leak into the UI or application workflows.
 The current implementation includes editable local scan-date setup until its
 first successful scan, Gmail read-only OAuth, scan orchestration through an
 injectable paged-message source, Gmail API pagination and message normalization,
-checkpoint handling, startup recovery, and a basic setup/scan-status UI. Gemini
-extraction, candidate-review UI, and workbook adapter are still future slices.
-Gmail message retrieval is enabled only after a user-authorized OAuth connection.
+privacy-filtered Gemini extraction with validated versioned results, local
+candidate persistence, checkpoint handling, startup recovery, and a basic
+setup/scan-status UI. Candidate-review UI and workbook adapter are still future
+slices. Gmail message retrieval is enabled only after a user-authorized OAuth
+connection.
 
 ### Responsibilities
 
@@ -101,8 +103,9 @@ Gmail message retrieval is enabled only after a user-authorized OAuth connection
   extraction, candidate review, and approved workbook writes.
 - **Gmail adapter:** read messages in the requested date window and expose a
   stable message ID plus only the fields needed by the application.
-- **Extraction adapter:** send only relevant message text to Gemini and
-  validate the returned candidate shape before saving it.
+- **Extraction adapter:** locally filter for likely job-application messages,
+  send bounded sender/subject/date/body text to Gemini, and validate the
+  versioned response before saving it. The API key remains server-side.
 - **SQLite persistence:** settings, scan history/checkpoints, deduplicated
   fetched messages, and review candidates.
 - **Workbook adapter:** read the user's selected workbook and append or update
@@ -144,9 +147,12 @@ flowchart TD
    the initial date or the last successful checkpoint.
 3. The Gmail adapter fetches messages. Fetched messages are stored locally
    using Gmail message IDs, so retries do not duplicate them.
-4. The extraction adapter processes relevant messages and persists candidates
-   for review. A failed or partial fetch/extraction run remains visible and
-   does not advance the checkpoint.
+4. The extraction adapter filters messages locally, processes likely relevant
+   messages, and persists versioned results and candidates for review.
+   Attachments and unrelated messages are not sent to Gemini. A failed or
+   partial fetch/extraction run remains visible and does not advance the
+   checkpoint. Completed per-message extractions are persisted idempotently so
+   retries do not repeat Gemini calls for those messages.
 5. Once all required messages and candidates for the scan are durably stored,
    persistence marks the scan complete and advances its checkpoint. Review is
    a separate workflow, so pending candidates do not block later scans.
@@ -171,11 +177,13 @@ SQLite. Restrictive filesystem permissions help limit access but are not
 encryption. Review encryption-at-rest and retention before treating the app as
 production-ready.
 
-Do not store OAuth refresh tokens or API keys in the application database by
-default. Before implementing credential persistence, decide on an OS-backed
-credential store (for example, Windows Credential Manager, macOS Keychain, or
-the Linux Secret Service) and define reauthentication and revocation behavior.
-No token-storage mechanism has been approved yet.
+Gmail refresh credentials are kept in the operating system credential store
+(Windows Credential Manager, macOS Keychain, or Linux Secret Service); they are
+not stored in SQLite. OAuth client credentials and the Gemini API key are read
+from the ignored local `apps/server/.env.local` file by the API only. Disconnect
+revokes and removes the Gmail credential when Google permits it. The Gemini
+free-tier data-use tradeoff is accepted for the prototype, but current terms
+and quotas must be revisited before production.
 
 The user-provided workbook and generated populated copies remain local and are
 excluded from version control. CI builds and tests must use synthetic fixtures,
@@ -209,23 +217,15 @@ Before designing that feature, revisit:
 
 Until these decisions are made, treat the digest as a backlog concept only.
 
-## Recommended implementation order
+## Remaining implementation order
 
-1. Review and approve this component design, especially the local-only
-   boundary, credential storage, and data sent to Gemini.
-2. Complete the user's workbook template and document its columns, statuses,
+1. Complete the user's workbook template and document its columns, statuses,
    and matching rules.
-3. Finish the storage contract, including separate scan and workbook-export
-   states, and wire SQLite into API startup and a minimal settings/scan-status
-   API. Recover interrupted scans at startup.
-4. Add the user-facing setup and candidate-review flow against local test data.
-5. Implement Gmail read-only OAuth and on-demand, checkpoint-safe fetching.
-6. Add Gemini extraction with minimal payloads, validated output, and a clear
-   user-facing disclosure.
-7. Implement approved workbook export/update, preserving formatting and
+2. Add the candidate-review UI and conservative clear-match handling.
+3. Implement approved workbook export/update, preserving formatting and
    testing with synthetic workbooks.
-8. Revisit security, privacy, retention, recovery, and packaging before
+4. Revisit security, privacy, retention, recovery, and packaging before
    calling the app production-ready.
-9. Consider the daily networking digest separately, only after the user
+5. Consider the daily networking digest separately, only after the user
    provides their resume/qualifications and makes the open product and
    integration decisions above.

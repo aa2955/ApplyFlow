@@ -15,10 +15,15 @@ import {
   InitialScanDateEditError,
   type LocalStore,
 } from "./storage/local-store.js";
+import {
+  GeminiExtractionError,
+  type MessageExtractor,
+} from "./scans/gemini-extractor.js";
 
 export interface AppOptions {
   store?: LocalStore;
   messagePageSource?: MessagePageSource;
+  extractor?: MessageExtractor;
   gmailOAuth?: GmailOAuthService | null;
 }
 
@@ -31,14 +36,16 @@ export function createApp(options: AppOptions = {}) {
     if (!options.gmailOAuth) {
       return {
         available: false,
-        scanAvailable: Boolean(options.messagePageSource),
+        scanAvailable: Boolean(options.messagePageSource && options.extractor),
+        geminiConfigured: Boolean(options.extractor),
         status: "unconfigured" as const,
       };
     }
 
     return {
       ...(await options.gmailOAuth.getStatus()),
-      scanAvailable: Boolean(options.messagePageSource),
+      scanAvailable: Boolean(options.messagePageSource && options.extractor),
+      geminiConfigured: Boolean(options.extractor),
     };
   });
 
@@ -182,7 +189,13 @@ export function createApp(options: AppOptions = {}) {
       if (!options.messagePageSource) {
         return reply.code(503).send({
           error:
-            "Gmail scanning is not configured yet. Your local settings are safe; no messages were scanned.",
+            "Gmail message retrieval is not configured yet. Your local settings are safe; no messages were scanned.",
+        });
+      }
+      if (!options.extractor) {
+        return reply.code(503).send({
+          error:
+            "Gemini extraction is not configured. Add GEMINI_API_KEY to apps/server/.env.local and restart ApplyFlow; no scan was started.",
         });
       }
 
@@ -195,7 +208,11 @@ export function createApp(options: AppOptions = {}) {
         }
       }
 
-      const service = new ScanService(store, options.messagePageSource);
+      const service = new ScanService(
+        store,
+        options.messagePageSource,
+        options.extractor,
+      );
       try {
         return { result: await service.run() };
       } catch (error) {
@@ -209,6 +226,10 @@ export function createApp(options: AppOptions = {}) {
           request.log.error(
             {
               scanId: error.scanId,
+              failureCode:
+                error.cause instanceof GeminiExtractionError
+                  ? error.cause.code
+                  : "scan_failed",
               causeName:
                 error.cause instanceof Error
                   ? error.cause.name
@@ -217,7 +238,10 @@ export function createApp(options: AppOptions = {}) {
             "Inbox scan failed",
           );
           return reply.code(502).send({
-            error: error.message,
+            error:
+              error.cause instanceof GeminiExtractionError
+                ? error.cause.message
+                : error.message,
             scanId: error.scanId,
           });
         }

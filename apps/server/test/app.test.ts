@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { GmailOAuthService } from "../src/auth/gmail-oauth.js";
+import { GeminiExtractionError } from "../src/scans/gemini-extractor.js";
 import {
   openLocalStore,
   type LocalStore,
@@ -32,6 +33,128 @@ describe("API", () => {
     apps = [];
   });
 
+  it("requires Gemini before starting a Gmail scan", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [message];
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error).toContain("Add GEMINI_API_KEY");
+    expect(store.getLatestScanRun()).toBeNull();
+  });
+
+  it("reports Gemini provider errors and keeps the scan checkpoint unchanged", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [message];
+        },
+      },
+      extractor: {
+        async extract() {
+          throw new GeminiExtractionError(
+            "gemini_quota",
+            "Gemini's quota or rate limit was reached. Wait and retry the inbox scan.",
+          );
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json().error).toContain("quota or rate limit");
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
+    expect(store.getSourceMessage(message.gmailMessageId)).toEqual(message);
+    expect(store.getLatestScanRun()).toMatchObject({
+      status: "failed",
+      failureCode: "gemini_quota",
+    });
+  });
+
+  it("reuses completed per-message extractions when an incomplete scan is retried", async () => {
+    const laterMessage = {
+      ...message,
+      gmailMessageId: "gmail-message-2",
+      subject: "Interview invitation",
+      snippet: "Your interview is scheduled.",
+      bodyText: "We would like to schedule your interview.",
+    };
+    let extractionCalls = 0;
+    let failLaterMessage = true;
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [message, laterMessage];
+        },
+      },
+      extractor: {
+        async extract() {
+          extractionCalls += 1;
+          if (extractionCalls === 2 && failLaterMessage) {
+            failLaterMessage = false;
+            throw new GeminiExtractionError(
+              "gemini_quota",
+              "Gemini's quota or rate limit was reached.",
+            );
+          }
+          return {
+            schemaVersion: 1,
+            applicationRelated: true,
+            candidate: {
+              company: "Example Corp",
+              role: "Engineer",
+              location: null,
+              jobUrl: null,
+              dateApplied: null,
+              status: "Interview",
+              lastUpdated: null,
+              nextStep: null,
+              contact: null,
+              notes: null,
+            },
+          };
+        },
+      },
+    });
+    apps.push(app);
+
+    const failedResponse = await app.inject({
+      method: "POST",
+      url: "/api/scans",
+    });
+    expect(failedResponse.statusCode).toBe(502);
+    expect(store.getPendingCandidates()).toHaveLength(1);
+
+    const retryResponse = await app.inject({
+      method: "POST",
+      url: "/api/scans",
+    });
+    expect(retryResponse.statusCode).toBe(200);
+    expect(extractionCalls).toBe(3);
+    expect(store.getPendingCandidates()).toHaveLength(2);
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBe(
+      retryResponse.json().result.scan.windowEnd,
+    );
+  });
+
   afterEach(async () => {
     await Promise.all(apps.map((app) => app.close()));
     rmSync(directory, { recursive: true, force: true });
@@ -41,7 +164,15 @@ describe("API", () => {
     messagePageSource?: Parameters<typeof createApp>[0]["messagePageSource"],
   ) {
     store = openLocalStore(join(directory, "applyflow.sqlite"));
-    const app = createApp({ store, messagePageSource });
+    const app = createApp({
+      store,
+      messagePageSource,
+      extractor: {
+        async extract() {
+          return null;
+        },
+      },
+    });
     apps.push(app);
     return app;
   }
@@ -60,6 +191,7 @@ describe("API", () => {
     expect(gmailResponse.json()).toEqual({
       available: false,
       scanAvailable: false,
+      geminiConfigured: false,
       status: "unconfigured",
     });
   });
@@ -249,7 +381,7 @@ describe("API", () => {
 
     expect(response.statusCode).toBe(503);
     expect(response.json().error).toContain(
-      "Gmail scanning is not configured yet",
+      "Gmail message retrieval is not configured yet",
     );
   });
 
@@ -275,6 +407,11 @@ describe("API", () => {
         async *fetchPages() {
           fetched = true;
           yield [];
+        },
+      },
+      extractor: {
+        async extract() {
+          return null;
         },
       },
     });

@@ -80,6 +80,12 @@ export interface StoredCandidate {
   updatedAt: string;
 }
 
+export interface ExtractionResult {
+  schemaVersion: 1;
+  applicationRelated: boolean;
+  candidate: ApplicationCandidate | null;
+}
+
 export class LocalStore {
   constructor(private readonly database: ApplyFlowDatabase) {}
 
@@ -366,6 +372,74 @@ export class LocalStore {
       ...row,
       candidate: parseCandidate(candidateJson),
     }));
+  }
+
+  hasMessageExtraction(gmailMessageId: string): boolean {
+    return Boolean(
+      this.database
+        .prepare(
+          "SELECT 1 FROM message_extractions WHERE source_gmail_message_id = ?",
+        )
+        .get(gmailMessageId),
+    );
+  }
+
+  recordMessageExtraction(
+    gmailMessageId: string,
+    result: ExtractionResult,
+    candidateId: string,
+    extractedAt: string,
+  ): boolean {
+    validateTimestamp(extractedAt, "extractedAt");
+    const candidateJson =
+      result.applicationRelated && result.candidate
+        ? serializeCandidate(result.candidate)
+        : null;
+    if (
+      result.schemaVersion !== 1 ||
+      typeof result.applicationRelated !== "boolean" ||
+      (result.applicationRelated && !result.candidate) ||
+      (!result.applicationRelated && result.candidate)
+    ) {
+      throw new Error("Extraction result does not match schema version 1.");
+    }
+
+    return this.database.transaction(() => {
+      if (this.hasMessageExtraction(gmailMessageId)) {
+        return false;
+      }
+
+      this.database
+        .prepare(
+          `INSERT INTO message_extractions
+             (source_gmail_message_id, schema_version, application_related, candidate_json, extracted_at)
+           VALUES (?, 1, ?, ?, ?)`,
+        )
+        .run(
+          gmailMessageId,
+          result.applicationRelated ? 1 : 0,
+          candidateJson,
+          extractedAt,
+        );
+
+      if (result.applicationRelated && result.candidate) {
+        this.database
+          .prepare(
+            `INSERT INTO application_candidates
+               (id, source_gmail_message_id, candidate_json, review_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'pending', ?, ?)`,
+          )
+          .run(
+            candidateId,
+            gmailMessageId,
+            candidateJson,
+            extractedAt,
+            extractedAt,
+          );
+      }
+
+      return true;
+    })();
   }
 
   updatePendingCandidate(

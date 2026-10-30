@@ -48,6 +48,7 @@ describe("App", () => {
           return Response.json({
             available: false,
             scanAvailable: false,
+            geminiConfigured: false,
             status: "unconfigured",
           });
         }
@@ -135,6 +136,7 @@ describe("App", () => {
           return Response.json({
             available: false,
             scanAvailable: false,
+            geminiConfigured: false,
             status: "unconfigured",
           });
         }
@@ -169,6 +171,7 @@ describe("App", () => {
           return Response.json({
             available: true,
             scanAvailable: false,
+            geminiConfigured: true,
             status: "disconnected",
           });
         }
@@ -228,6 +231,7 @@ describe("App", () => {
           return Response.json({
             available: true,
             scanAvailable: true,
+            geminiConfigured: true,
             status: "connected",
           });
         }

@@ -4,6 +4,10 @@ import {
   type ScanRun,
   type SourceMessage,
 } from "../storage/local-store.js";
+import {
+  GeminiExtractionError,
+  type MessageExtractor,
+} from "./gemini-extractor.js";
 
 export interface ScanWindow {
   windowStart: string;
@@ -51,6 +55,7 @@ export class ScanService {
   constructor(
     private readonly store: LocalStore,
     private readonly pageSource: MessagePageSource,
+    private readonly extractor?: MessageExtractor,
     private readonly now: () => Date = () => new Date(),
     private readonly createId: () => string = randomUUID,
   ) {}
@@ -89,13 +94,33 @@ export class ScanService {
       for await (const page of this.pageSource.fetchPages(scan)) {
         messagesStored += this.store.storeFetchedMessages(page);
         pagesStored += 1;
+        if (this.extractor) {
+          for (const message of page) {
+            if (this.store.hasMessageExtraction(message.gmailMessageId)) {
+              continue;
+            }
+            const result = await this.extractor.extract(message);
+            if (result) {
+              this.store.recordMessageExtraction(
+                message.gmailMessageId,
+                result,
+                this.createId(),
+                this.now().toISOString(),
+              );
+            }
+          }
+        }
       }
 
       this.store.completeScan(scan.id, this.now().toISOString());
       return { scan, pagesStored, messagesStored };
     } catch (error) {
       try {
-        this.store.failScan(scan.id, "scan_failed", this.now().toISOString());
+        this.store.failScan(
+          scan.id,
+          error instanceof GeminiExtractionError ? error.code : "scan_failed",
+          this.now().toISOString(),
+        );
       } catch (stateError) {
         throw new AggregateError(
           [error, stateError],
