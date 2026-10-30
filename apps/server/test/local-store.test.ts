@@ -36,22 +36,22 @@ describe("local persistence", () => {
     const databasePath = join(directory, "nested", "applyflow.sqlite");
     const database = openApplyFlowDatabase(databasePath);
 
-    expect(database.pragma("user_version", { simple: true })).toBe(2);
+    expect(database.pragma("user_version", { simple: true })).toBe(3);
     database.close();
 
     const reopened = openApplyFlowDatabase(databasePath);
-    expect(reopened.pragma("user_version", { simple: true })).toBe(2);
+    expect(reopened.pragma("user_version", { simple: true })).toBe(3);
     reopened.close();
   });
 
   it("rejects a database schema created by a newer application version", () => {
     const databasePath = join(directory, "future.sqlite");
     const database = openApplyFlowDatabase(databasePath);
-    database.pragma("user_version = 3");
+    database.pragma("user_version = 4");
     database.close();
 
     expect(() => openApplyFlowDatabase(databasePath)).toThrow(
-      "Database schema version 3 is newer than this application supports.",
+      "Database schema version 4 is newer than this application supports.",
     );
   });
 
@@ -260,6 +260,8 @@ describe("local persistence", () => {
       id: "candidate-1",
       sourceGmailMessageId: "gmail-1",
       candidate: editedCandidate,
+      proposalType: "new_application",
+      matchResult: { status: "not_evaluated" },
       reviewStatus: "pending",
     });
 
@@ -278,15 +280,21 @@ describe("local persistence", () => {
     const message = createMessage("gmail-extracted");
     store.storeFetchedMessages([message]);
     const result = {
-      schemaVersion: 1 as const,
-      applicationRelated: true,
+      schemaVersion: 2 as const,
+      kind: "new_application" as const,
       candidate: { ...createCandidate(), company: "Example Corp" },
+    };
+    const matchResult = {
+      status: "not_evaluated" as const,
+      reason: "Test new application",
+      candidates: [],
     };
 
     expect(
       store.recordMessageExtraction(
         message.gmailMessageId,
         result,
+        matchResult,
         "extracted-candidate",
         runStartedAt,
       ),
@@ -295,6 +303,7 @@ describe("local persistence", () => {
       store.recordMessageExtraction(
         message.gmailMessageId,
         result,
+        matchResult,
         "duplicate-candidate",
         windowEnd,
       ),
@@ -319,6 +328,7 @@ describe("local persistence", () => {
       store.recordMessageExtraction(
         "gmail-rollback",
         result,
+        matchResult,
         "conflicting-candidate",
         windowEnd,
       ),

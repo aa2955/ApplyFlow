@@ -8,6 +8,8 @@ import {
   GeminiExtractionError,
   type MessageExtractor,
 } from "./gemini-extractor.js";
+import { matchApplicationUpdate } from "./application-matcher.js";
+import type { CandidateMatchResult } from "../storage/local-store.js";
 
 export interface ScanWindow {
   windowStart: string;
@@ -101,9 +103,24 @@ export class ScanService {
             }
             const result = await this.extractor.extract(message);
             if (result) {
+              const matchResult: CandidateMatchResult =
+                result.kind === "status_update" && result.candidate
+                  ? matchApplicationUpdate(
+                      result.candidate,
+                      this.store.getApprovedApplications(),
+                    )
+                  : {
+                      status: "not_evaluated",
+                      reason:
+                        result.kind === "new_application"
+                          ? "New application event; no existing-application match was proposed."
+                          : "Unrelated email; no application match was evaluated.",
+                      candidates: [],
+                    };
               this.store.recordMessageExtraction(
                 message.gmailMessageId,
                 result,
+                matchResult,
                 this.createId(),
                 this.now().toISOString(),
               );

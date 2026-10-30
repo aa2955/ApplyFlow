@@ -64,6 +64,40 @@ const migrations = [
       )
     );
   `,
+  `
+    ALTER TABLE message_extractions RENAME TO message_extractions_legacy;
+
+    CREATE TABLE message_extractions (
+      source_gmail_message_id TEXT PRIMARY KEY
+        REFERENCES source_messages(gmail_message_id),
+      schema_version INTEGER NOT NULL CHECK (schema_version IN (1, 2)),
+      application_related INTEGER NOT NULL
+        CHECK (application_related IN (0, 1)),
+      candidate_json TEXT CHECK (
+        candidate_json IS NULL OR json_valid(candidate_json)
+      ),
+      extracted_at TEXT NOT NULL,
+      CHECK (
+        (application_related = 1 AND candidate_json IS NOT NULL) OR
+        (application_related = 0 AND candidate_json IS NULL)
+      )
+    );
+
+    INSERT INTO message_extractions
+      (source_gmail_message_id, schema_version, application_related, candidate_json, extracted_at)
+    SELECT source_gmail_message_id, schema_version, application_related, candidate_json, extracted_at
+    FROM message_extractions_legacy;
+
+    DROP TABLE message_extractions_legacy;
+
+    ALTER TABLE application_candidates
+      ADD COLUMN proposal_type TEXT NOT NULL DEFAULT 'new_application'
+        CHECK (proposal_type IN ('new_application', 'status_update'));
+    ALTER TABLE application_candidates
+      ADD COLUMN match_result_json TEXT NOT NULL
+        DEFAULT '{"status":"not_evaluated","reason":"Existing candidate; matching has not been run.","candidates":[]}'
+        CHECK (json_valid(match_result_json));
+  `,
 ];
 
 export type ApplyFlowDatabase = Database.Database;

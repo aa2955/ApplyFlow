@@ -89,11 +89,11 @@ leak into the UI or application workflows.
 The current implementation includes editable local scan-date setup until its
 first successful scan, Gmail read-only OAuth, scan orchestration through an
 injectable paged-message source, Gmail API pagination and message normalization,
-privacy-filtered Gemini extraction with validated versioned results, local
-candidate persistence, checkpoint handling, startup recovery, and a basic
-setup/scan-status UI. Candidate-review UI and workbook adapter are still future
-slices. Gmail message retrieval is enabled only after a user-authorized OAuth
-connection.
+privacy-filtered Gemini extraction with validated versioned results,
+conservative status-update matching, local candidate persistence, checkpoint
+handling, startup recovery, and a basic setup/scan-status UI. Candidate-review
+UI and workbook adapter are still future slices. Gmail message retrieval is
+enabled only after a user-authorized OAuth connection.
 
 ### Responsibilities
 
@@ -105,7 +105,10 @@ connection.
   stable message ID plus only the fields needed by the application.
 - **Extraction adapter:** locally filter for likely job-application messages,
   send bounded sender/subject/date/body text to Gemini, and validate the
-  versioned response before saving it. The API key remains server-side.
+  versioned response before saving it. Classify new-application versus
+  status-update events; status updates are matched against approved
+  applications using company/role evidence and retain an explainable match
+  result. The API key remains server-side.
 - **SQLite persistence:** settings, scan history/checkpoints, deduplicated
   fetched messages, and review candidates.
 - **Workbook adapter:** read the user's selected workbook and append or update
@@ -121,7 +124,8 @@ flowchart TD
   Fetch["Fetch Gmail messages<br/>in the scan window"]
   Persist["Store fetched messages locally<br/>deduplicate by Gmail message ID"]
   Extract["Extract candidate details<br/>from relevant messages"]
-  Save["Validate and persist candidates"]
+  Match["Match status updates to approved applications<br/>company/role threshold; retain reason and source"]
+  Save["Validate and persist proposals"]
   ScanDone["Mark scan complete<br/>advance checkpoint"]
   Failed["Mark scan failed/interrupted<br/>keep prior checkpoint"]
   Review["User reviews and edits candidates"]
@@ -131,7 +135,7 @@ flowchart TD
   ExportRetry["Show export failure<br/>keep approval retryable"]
   Dismiss["Dismiss candidate"]
 
-  Setup --> Click --> Window --> Fetch --> Persist --> Extract --> Save --> ScanDone
+  Setup --> Click --> Window --> Fetch --> Persist --> Extract --> Match --> Save --> ScanDone
   Fetch -. "fetch or extraction failure" .-> Failed
   Extract -. "partial/incomplete scan" .-> Failed
   ScanDone --> Review --> Decision
@@ -148,11 +152,16 @@ flowchart TD
 3. The Gmail adapter fetches messages. Fetched messages are stored locally
    using Gmail message IDs, so retries do not duplicate them.
 4. The extraction adapter filters messages locally, processes likely relevant
-   messages, and persists versioned results and candidates for review.
-   Attachments and unrelated messages are not sent to Gemini. A failed or
-   partial fetch/extraction run remains visible and does not advance the
-   checkpoint. Completed per-message extractions are persisted idempotently so
-   retries do not repeat Gemini calls for those messages.
+   messages, and persists versioned results and proposals for review.
+   Attachments and unrelated messages are not sent to Gemini. Later status
+   updates are compared only with approved applications; a clear match requires
+   at least 85% combined similarity (company 60%, role 40%) and at least 80%
+   similarity in each field. Multiple qualifying matches or weak evidence are
+   recorded as ambiguous/no-match with a reason and source Gmail message ID.
+   Nothing is silently changed. A failed or partial fetch/extraction run
+   remains visible and does not advance the checkpoint. Completed per-message
+   extractions are persisted idempotently so retries do not repeat Gemini calls
+   for those messages.
 5. Once all required messages and candidates for the scan are durably stored,
    persistence marks the scan complete and advances its checkpoint. Review is
    a separate workflow, so pending candidates do not block later scans.
