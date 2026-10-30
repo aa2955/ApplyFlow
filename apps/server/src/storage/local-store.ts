@@ -1,0 +1,428 @@
+import {
+  getDefaultDatabasePath,
+  openApplyFlowDatabase,
+  type ApplyFlowDatabase,
+} from "./database.js";
+
+export interface ScanSettings {
+  initialScanAt: string;
+  lastSuccessfulScanEndAt: string | null;
+  updatedAt: string;
+}
+
+export interface ScanRun {
+  id: string;
+  startedAt: string;
+  windowStart: string;
+  windowEnd: string;
+}
+
+export interface SourceMessage {
+  gmailMessageId: string;
+  receivedAt: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  bodyText: string;
+  fetchedAt: string;
+}
+
+export interface ApplicationCandidate {
+  company: string | null;
+  role: string | null;
+  location: string | null;
+  jobUrl: string | null;
+  dateApplied: string | null;
+  status: ApplicationStatus | null;
+  lastUpdated: string | null;
+  nextStep: string | null;
+  contact: string | null;
+  notes: string | null;
+}
+
+export type ApplicationStatus =
+  | "Saved"
+  | "Applied"
+  | "Assessment"
+  | "Interview"
+  | "Offer"
+  | "Rejected"
+  | "Withdrawn"
+  | "On Hold";
+
+export type CandidateReviewStatus = "pending" | "approved" | "dismissed";
+
+export interface StoredCandidate {
+  id: string;
+  sourceGmailMessageId: string;
+  candidate: ApplicationCandidate;
+  reviewStatus: CandidateReviewStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export class LocalStore {
+  constructor(private readonly database: ApplyFlowDatabase) {}
+
+  close(): void {
+    this.database.close();
+  }
+
+  getSettings(): ScanSettings | null {
+    const row = this.database
+      .prepare(
+        `SELECT initial_scan_at AS initialScanAt,
+                last_successful_scan_end_at AS lastSuccessfulScanEndAt,
+                updated_at AS updatedAt
+         FROM app_settings
+         WHERE id = 1`,
+      )
+      .get() as ScanSettings | undefined;
+
+    return row ?? null;
+  }
+
+  initializeSettings(initialScanAt: string, updatedAt: string): void {
+    validateTimestamp(initialScanAt, "initialScanAt");
+    validateTimestamp(updatedAt, "updatedAt");
+
+    this.database
+      .prepare(
+        `INSERT INTO app_settings (id, initial_scan_at, last_successful_scan_end_at, updated_at)
+         VALUES (1, ?, NULL, ?)`,
+      )
+      .run(initialScanAt, updatedAt);
+  }
+
+  beginScan(scan: ScanRun): void {
+    validateTimestamp(scan.startedAt, "startedAt");
+    validateTimestamp(scan.windowStart, "windowStart");
+    validateTimestamp(scan.windowEnd, "windowEnd");
+    if (scan.windowStart > scan.windowEnd) {
+      throw new Error("A scan window cannot end before it starts.");
+    }
+
+    this.database.transaction(() => {
+      const settings = this.getSettings();
+      if (!settings) {
+        throw new Error("Initialize scan settings before starting a scan.");
+      }
+
+      const expectedWindowStart =
+        settings.lastSuccessfulScanEndAt ?? settings.initialScanAt;
+      if (scan.windowStart !== expectedWindowStart) {
+        throw new Error(
+          "A scan must start at the initial scan date or saved checkpoint.",
+        );
+      }
+
+      const activeScan = this.database
+        .prepare("SELECT id FROM scan_runs WHERE status = 'running' LIMIT 1")
+        .get();
+      if (activeScan) {
+        throw new Error("A scan is already in progress.");
+      }
+
+      this.database
+        .prepare(
+          `INSERT INTO scan_runs (id, started_at, window_start, window_end, status)
+           VALUES (?, ?, ?, ?, 'running')`,
+        )
+        .run(scan.id, scan.startedAt, scan.windowStart, scan.windowEnd);
+    })();
+  }
+
+  storeFetchedMessages(messages: readonly SourceMessage[]): number {
+    const insertMessage = this.database.prepare(
+      `INSERT INTO source_messages
+         (gmail_message_id, received_at, sender, subject, snippet, body_text, fetched_at)
+       VALUES (@gmailMessageId, @receivedAt, @sender, @subject, @snippet, @bodyText, @fetchedAt)
+       ON CONFLICT(gmail_message_id) DO NOTHING`,
+    );
+
+    return this.database.transaction(() => {
+      let inserted = 0;
+      for (const message of messages) {
+        validateTimestamp(message.receivedAt, "receivedAt");
+        validateTimestamp(message.fetchedAt, "fetchedAt");
+        inserted += insertMessage.run(message).changes;
+      }
+      return inserted;
+    })();
+  }
+
+  completeScan(scanId: string, completedAt: string): void {
+    validateTimestamp(completedAt, "completedAt");
+
+    this.database.transaction(() => {
+      const run = this.database
+        .prepare(
+          `SELECT window_end AS windowEnd
+           FROM scan_runs
+           WHERE id = ? AND status = 'running'`,
+        )
+        .get(scanId) as { windowEnd: string } | undefined;
+
+      if (!run) {
+        throw new Error(`No running scan exists with id "${scanId}".`);
+      }
+
+      const currentSettings = this.getSettings();
+      if (
+        currentSettings?.lastSuccessfulScanEndAt &&
+        run.windowEnd < currentSettings.lastSuccessfulScanEndAt
+      ) {
+        throw new Error(
+          "A scan cannot move the successful checkpoint backwards.",
+        );
+      }
+
+      const result = this.database
+        .prepare(
+          `UPDATE scan_runs
+           SET status = 'completed', completed_at = ?
+           WHERE id = ? AND status = 'running'`,
+        )
+        .run(completedAt, scanId);
+      if (result.changes !== 1) {
+        throw new Error(`Could not complete scan "${scanId}".`);
+      }
+
+      const updatedSettings = this.database
+        .prepare(
+          `UPDATE app_settings
+           SET last_successful_scan_end_at = ?, updated_at = ?
+           WHERE id = 1`,
+        )
+        .run(run.windowEnd, completedAt);
+      if (updatedSettings.changes !== 1) {
+        throw new Error(
+          "Scan settings are missing; the checkpoint was not advanced.",
+        );
+      }
+    })();
+  }
+
+  failScan(scanId: string, failureCode: string, failedAt: string): void {
+    validateTimestamp(failedAt, "failedAt");
+    if (!/^[a-z0-9_]{1,64}$/.test(failureCode)) {
+      throw new Error("failureCode must be a short lowercase identifier.");
+    }
+
+    const result = this.database
+      .prepare(
+        `UPDATE scan_runs
+         SET status = 'failed', completed_at = ?, failure_code = ?
+         WHERE id = ? AND status = 'running'`,
+      )
+      .run(failedAt, failureCode, scanId);
+
+    if (result.changes !== 1) {
+      throw new Error(`No running scan exists with id "${scanId}".`);
+    }
+  }
+
+  recoverInterruptedScans(recoveredAt: string): number {
+    validateTimestamp(recoveredAt, "recoveredAt");
+
+    return this.database
+      .prepare(
+        `UPDATE scan_runs
+         SET status = 'failed', completed_at = ?, failure_code = 'interrupted'
+         WHERE status = 'running'`,
+      )
+      .run(recoveredAt).changes;
+  }
+
+  getSourceMessage(gmailMessageId: string): SourceMessage | null {
+    const row = this.database
+      .prepare(
+        `SELECT gmail_message_id AS gmailMessageId,
+                received_at AS receivedAt,
+                sender,
+                subject,
+                snippet,
+                body_text AS bodyText,
+                fetched_at AS fetchedAt
+         FROM source_messages
+         WHERE gmail_message_id = ?`,
+      )
+      .get(gmailMessageId) as SourceMessage | undefined;
+
+    return row ?? null;
+  }
+
+  addCandidate(
+    id: string,
+    sourceGmailMessageId: string,
+    candidate: ApplicationCandidate,
+    createdAt: string,
+  ): void {
+    validateTimestamp(createdAt, "createdAt");
+    this.database
+      .prepare(
+        `INSERT INTO application_candidates
+           (id, source_gmail_message_id, candidate_json, review_status, created_at, updated_at)
+         VALUES (?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        id,
+        sourceGmailMessageId,
+        serializeCandidate(candidate),
+        createdAt,
+        createdAt,
+      );
+  }
+
+  getPendingCandidates(): StoredCandidate[] {
+    const rows = this.database
+      .prepare(
+        `SELECT id,
+                source_gmail_message_id AS sourceGmailMessageId,
+                candidate_json AS candidateJson,
+                review_status AS reviewStatus,
+                created_at AS createdAt,
+                updated_at AS updatedAt
+         FROM application_candidates
+         WHERE review_status = 'pending'
+         ORDER BY created_at, id`,
+      )
+      .all() as Array<
+      Omit<StoredCandidate, "candidate"> & { candidateJson: string }
+    >;
+
+    return rows.map(({ candidateJson, ...row }) => ({
+      ...row,
+      candidate: parseCandidate(candidateJson),
+    }));
+  }
+
+  updatePendingCandidate(
+    id: string,
+    candidate: ApplicationCandidate,
+    updatedAt: string,
+  ): void {
+    validateTimestamp(updatedAt, "updatedAt");
+    const result = this.database
+      .prepare(
+        `UPDATE application_candidates
+         SET candidate_json = ?, updated_at = ?
+         WHERE id = ? AND review_status = 'pending'`,
+      )
+      .run(serializeCandidate(candidate), updatedAt, id);
+
+    if (result.changes !== 1) {
+      throw new Error(`No pending candidate exists with id "${id}".`);
+    }
+  }
+
+  decideCandidate(
+    id: string,
+    reviewStatus: Exclude<CandidateReviewStatus, "pending">,
+    updatedAt: string,
+  ): void {
+    validateTimestamp(updatedAt, "updatedAt");
+    const result = this.database
+      .prepare(
+        `UPDATE application_candidates
+         SET review_status = ?, updated_at = ?
+         WHERE id = ? AND review_status = 'pending'`,
+      )
+      .run(reviewStatus, updatedAt, id);
+
+    if (result.changes !== 1) {
+      throw new Error(`No pending candidate exists with id "${id}".`);
+    }
+  }
+}
+
+export function openLocalStore(
+  databasePath = getDefaultDatabasePath(),
+): LocalStore {
+  return new LocalStore(openApplyFlowDatabase(databasePath));
+}
+
+function validateTimestamp(value: string, field: string): void {
+  const milliseconds = Date.parse(value);
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) ||
+    Number.isNaN(milliseconds) ||
+    new Date(milliseconds).toISOString() !== value
+  ) {
+    throw new Error(`${field} must be a valid UTC ISO timestamp.`);
+  }
+}
+
+const candidateFields = [
+  "company",
+  "role",
+  "location",
+  "jobUrl",
+  "dateApplied",
+  "status",
+  "lastUpdated",
+  "nextStep",
+  "contact",
+  "notes",
+] as const;
+
+const applicationStatuses: readonly ApplicationStatus[] = [
+  "Saved",
+  "Applied",
+  "Assessment",
+  "Interview",
+  "Offer",
+  "Rejected",
+  "Withdrawn",
+  "On Hold",
+];
+
+function serializeCandidate(candidate: unknown): string {
+  if (
+    typeof candidate !== "object" ||
+    candidate === null ||
+    Array.isArray(candidate)
+  ) {
+    throw new Error("Candidate data must be an object.");
+  }
+
+  const record = candidate as Record<string, unknown>;
+  if (
+    Object.keys(record).some(
+      (field) =>
+        !candidateFields.some((candidateField) => candidateField === field),
+    )
+  ) {
+    throw new Error("Candidate data contains an unsupported field.");
+  }
+
+  for (const field of candidateFields) {
+    const value = record[field];
+    if (value !== null && typeof value !== "string") {
+      throw new Error(`Candidate field "${field}" must be a string or null.`);
+    }
+  }
+
+  if (
+    record.status !== null &&
+    !applicationStatuses.some((status) => status === record.status)
+  ) {
+    throw new Error(
+      "Candidate status must use one of the configured workbook values.",
+    );
+  }
+
+  return JSON.stringify(candidate);
+}
+
+function parseCandidate(value: string): ApplicationCandidate {
+  let candidate: unknown;
+  try {
+    candidate = JSON.parse(value);
+  } catch {
+    throw new Error("Stored candidate data is not valid JSON.");
+  }
+
+  serializeCandidate(candidate);
+  return candidate as ApplicationCandidate;
+}
