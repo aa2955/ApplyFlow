@@ -88,11 +88,10 @@ leak into the UI or application workflows.
 
 The current implementation includes editable local scan-date setup until its
 first successful scan, Gmail read-only OAuth, scan orchestration through an
-injectable paged-message source, checkpoint handling, startup recovery, and a
-basic setup/scan-status UI. The real Gmail source, Gemini extraction,
-candidate-review UI, and workbook adapter are still future slices. Until Gmail
-message retrieval is implemented, the scan endpoint explicitly reports that
-it did not scan any messages.
+injectable paged-message source, Gmail API pagination and message normalization,
+checkpoint handling, startup recovery, and a basic setup/scan-status UI. Gemini
+extraction, candidate-review UI, and workbook adapter are still future slices.
+Gmail message retrieval is enabled only after a user-authorized OAuth connection.
 
 ### Responsibilities
 

@@ -206,4 +206,65 @@ describe("App", () => {
     );
     expect(screen.getByRole("button", { name: "Check inbox" })).toBeDisabled();
   });
+
+  it("runs an on-demand scan when Gmail is connected and retrieval is available", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/settings") {
+          return Response.json({
+            settings: {
+              initialScanAt: "2026-10-01T04:00:00.000Z",
+              lastSuccessfulScanEndAt: null,
+              updatedAt: "2026-10-29T12:00:00.000Z",
+            },
+          });
+        }
+        if (url === "/api/scans/latest") {
+          return Response.json({ scan: null });
+        }
+        if (url === "/api/gmail/status") {
+          return Response.json({
+            available: true,
+            scanAvailable: true,
+            status: "connected",
+          });
+        }
+        if (url === "/api/scans" && init?.method === "POST") {
+          return Response.json({
+            result: {
+              pagesStored: 1,
+              messagesStored: 2,
+              scan: {
+                id: "scan-1",
+                startedAt: "2026-10-29T12:00:00.000Z",
+                windowStart: "2026-10-01T04:00:00.000Z",
+                windowEnd: "2026-10-29T12:00:00.000Z",
+                status: "completed",
+                completedAt: "2026-10-29T12:01:00.000Z",
+                failureCode: null,
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check inbox" }));
+
+    expect(
+      await screen.findByText(
+        "Scan complete. Saved 2 new message(s) from 1 page(s).",
+      ),
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/scans",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(screen.queryByRole("button", { name: "Edit date" })).toBeNull();
+    expect(screen.getByLabelText("First scan date")).toBeDisabled();
+  });
 });

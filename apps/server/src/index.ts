@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SystemCredentialStore } from "./auth/credential-store.js";
 import { getGoogleOAuthConfig, GmailOAuthService } from "./auth/gmail-oauth.js";
+import { GmailMessagePageSource } from "./scans/gmail-message-source.js";
 import { openLocalStore } from "./storage/local-store.js";
 
 config({
@@ -17,7 +18,10 @@ const oauthConfig = getGoogleOAuthConfig(process.env);
 const gmailOAuth = oauthConfig
   ? new GmailOAuthService(oauthConfig, new SystemCredentialStore())
   : null;
-const app = createApp({ store, gmailOAuth });
+const messagePageSource = gmailOAuth
+  ? new GmailMessagePageSource(() => gmailOAuth.getAccessToken())
+  : undefined;
+const app = createApp({ store, gmailOAuth, messagePageSource });
 const port = Number(process.env.PORT ?? 3001);
 
 try {
