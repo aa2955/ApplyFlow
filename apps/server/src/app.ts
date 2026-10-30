@@ -186,6 +186,15 @@ export function createApp(options: AppOptions = {}) {
         });
       }
 
+      if (options.gmailOAuth) {
+        const gmailStatus = await options.gmailOAuth.getStatus();
+        if (gmailStatus.status !== "connected") {
+          return reply.code(409).send({
+            error: "Connect Gmail before checking the inbox.",
+          });
+        }
+      }
+
       const service = new ScanService(store, options.messagePageSource);
       try {
         return { result: await service.run() };

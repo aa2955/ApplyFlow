@@ -127,7 +127,7 @@ export default function App() {
           setAuthorizationUrl(null);
           if (status.status === "connected") {
             setNotice(
-              "Gmail is connected. Message scanning will be enabled in a later step.",
+              "Gmail is connected. You can scan your inbox whenever you are ready.",
             );
           } else {
             setError(
@@ -379,6 +379,7 @@ export default function App() {
                 isLoading ||
                 isInitialDateLocked ||
                 (settings !== null && !isEditingDate) ||
+                isScanning ||
                 latestScan?.status === "running"
               }
               onChange={(event) => setInitialScanDate(event.target.value)}
@@ -405,7 +406,9 @@ export default function App() {
             {settings && !isEditingDate && !isInitialDateLocked && (
               <button
                 type="button"
-                disabled={isLoading || latestScan?.status === "running"}
+                disabled={
+                  isLoading || isScanning || latestScan?.status === "running"
+                }
                 onClick={() => setIsEditingDate(true)}
               >
                 Edit date
@@ -553,7 +556,7 @@ export default function App() {
           {gmailStatus?.status === "connected"
             ? gmailStatus.scanAvailable
               ? "Scans only run when you ask. ApplyFlow will not change your workbook without approval."
-              : "Gmail is connected, but message retrieval is not implemented yet. No emails will be scanned."
+              : "Gmail message retrieval is not available in this setup. No emails will be scanned."
             : "Connect Gmail to enable scanning. Scans will only run when you ask."}
         </p>
 

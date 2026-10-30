@@ -253,6 +253,43 @@ describe("API", () => {
     );
   });
 
+  it("does not start a scan when Gmail is configured but disconnected", async () => {
+    let fetched = false;
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      gmailOAuth: new GmailOAuthService(
+        { clientId: "client-id", clientSecret: "client-secret" },
+        {
+          async read() {
+            return null;
+          },
+          async write() {},
+          async delete() {
+            return false;
+          },
+        },
+      ),
+      messagePageSource: {
+        async *fetchPages() {
+          fetched = true;
+          yield [];
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe(
+      "Connect Gmail before checking the inbox.",
+    );
+    expect(fetched).toBe(false);
+    expect(store.getLatestScanRun()).toBeNull();
+  });
+
   it("requires setup before scanning", async () => {
     const app = createTestApp({ async *fetchPages() {} });
 

@@ -2,7 +2,7 @@
 
 ApplyFlow is a local-first personal job application tracker. Its planned workflow is to scan Gmail for application-related messages, let you review extracted details, and update your own Excel workbook.
 
-The repository currently contains the local application foundation, on-demand scan orchestration, and Gmail read-only OAuth connection flow. Gmail message retrieval, Gemini extraction, candidate review, and workbook workflows are not implemented yet.
+The repository currently contains the local application foundation, Gmail read-only OAuth, and on-demand paginated message retrieval. Gemini extraction, candidate review, and workbook workflows are not implemented yet.
 
 ## Technology
 
@@ -52,7 +52,7 @@ for retention and repository-setting guidance.
 - SQLite stores local settings, scan state, fetched-message context, and review candidates in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). The API recovers interrupted scans at startup. The database is not encrypted by SQLite itself.
 - Only send the minimum relevant email text to Gemini after the integration is implemented. Gemini free-tier data handling and quotas must be revisited before production use.
 - Workbook drafts and populated exports are personal data. Store them outside version control.
-- Gmail access is read-only and user-authorized. The app does not scan automatically. Gmail message retrieval is not implemented yet, so the scan control stays disabled and no emails are scanned.
+- Gmail access is read-only and user-authorized. Scans are on-demand, fetch message metadata and bounded text bodies within the saved date window, and store fetched messages locally. Relevant email text is not sent to Gemini yet.
 
 ## Gmail OAuth setup (local)
 
@@ -78,8 +78,12 @@ consent settings, or alter billing.
 
 The client ID and secret are read only by the local API and are never sent to
 the browser. Do not paste credentials or authorization URLs into issues or
-commits. A successful connection does not yet enable message scanning; Gmail
-message retrieval is a separate implementation step.
+commits. Once connected, **Check inbox** retrieves messages from the initial
+date or saved successful checkpoint through the scan's captured end time.
+Results are paginated, filtered to exact window boundaries, and normalized to
+sender, subject, received date, snippet, and up to 20,000 characters of text.
+Failed or incomplete retrieval does not advance the checkpoint. Messages are
+stored locally; Gemini extraction and candidate review are future steps.
 
 ## Planned workflow
 
