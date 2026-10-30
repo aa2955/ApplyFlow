@@ -98,6 +98,11 @@ const migrations = [
         DEFAULT '{"status":"not_evaluated","reason":"Existing candidate; matching has not been run.","candidates":[]}'
         CHECK (json_valid(match_result_json));
   `,
+  `
+    ALTER TABLE application_candidates
+      ADD COLUMN selected_match_candidate_id TEXT
+        REFERENCES application_candidates(id);
+  `,
 ];
 
 export type ApplyFlowDatabase = Database.Database;

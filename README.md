@@ -1,8 +1,8 @@
 # ApplyFlow
 
-ApplyFlow is a local-first personal job application tracker. Its planned workflow is to scan Gmail for application-related messages, let you review extracted details, and update your own Excel workbook.
+ApplyFlow is a local-first personal job application tracker. It scans Gmail for application-related messages on demand and lets you review extracted details before any future workbook update.
 
-The repository currently contains the local application foundation, Gmail read-only OAuth, on-demand paginated message retrieval, and Gemini-backed candidate extraction. Candidate review and workbook workflows are still in progress.
+The repository contains the local application foundation, Gmail read-only OAuth, on-demand paginated message retrieval, Gemini-backed candidate extraction, and a local candidate review queue. Workbook import/export is not implemented.
 
 ## Technology
 
@@ -91,16 +91,19 @@ sender, subject, received date, snippet, and up to 20,000 characters of text.
 Messages are stored locally before extraction. Likely job-application messages
 are sent to Gemini with sender, subject, received time, and at most 8,000
 characters of text; attachments and nonmatching messages are excluded. Results
-are schema-validated and persisted locally as review candidates. Later
-interview/status emails become separate update proposals; matching is limited
-to approved candidates and uses company and role similarity with a documented
-threshold. Ambiguous or weak matches are surfaced for review, never applied
-silently. A provider, quota, network, or validation failure keeps fetched
-messages and already extracted candidates, but does not advance the checkpoint.
+are schema-validated and persisted locally as review candidates. The review
+queue shows the source email, extracted fields, and match evidence; users can
+edit, approve, or dismiss each proposal. Later interview/status emails become
+separate update proposals; matching is limited to approved applications and
+uses company and role similarity with a documented threshold. Ambiguous
+matches require an explicit target selection, and unmatched status updates
+cannot be approved. No review action changes a workbook. A provider, quota,
+network, or validation failure keeps fetched messages and already extracted
+candidates, but does not advance the checkpoint.
 
 ## Planned workflow
 
-The first scan will start at a date chosen during setup. That date can be edited until the first successful scan; afterward it is locked, and subsequent on-demand scans continue from the saved checkpoint. Extracted candidates will be reviewed before writing; later messages will update an existing company/role only when the match is clear. Message IDs will be used for deduplication, and failed or incomplete scans must not advance the checkpoint.
+The first scan starts at a date chosen during setup. That date can be edited until the first successful scan; afterward it is locked, and subsequent on-demand scans continue from the saved checkpoint. Extracted candidates are preserved in a local review queue for editing, approval, or dismissal; later messages remain separate proposals and must match an approved application before approval.
 
 The workbook will be supplied by the user. ApplyFlow should preserve its layout and formatting when adding approved applications or updating clear matches; this repository does not include a starter workbook.
 

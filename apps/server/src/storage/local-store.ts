@@ -77,6 +77,7 @@ export interface StoredCandidate {
   candidate: ApplicationCandidate;
   proposalType: CandidateProposalType;
   matchResult: CandidateMatchResult;
+  selectedMatchCandidateId: string | null;
   reviewStatus: CandidateReviewStatus;
   createdAt: string;
   updatedAt: string;
@@ -86,6 +87,8 @@ export type CandidateProposalType = "new_application" | "status_update";
 
 export interface CandidateMatch {
   candidateId: string;
+  company: string | null;
+  role: string | null;
   companySimilarity: number;
   roleSimilarity: number;
   score: number;
@@ -97,10 +100,37 @@ export interface CandidateMatchResult {
   candidates: CandidateMatch[];
 }
 
+export interface CandidateCounts {
+  pending: number;
+  approved: number;
+  dismissed: number;
+}
+
 export interface ExtractionResult {
   schemaVersion: 2;
   kind: CandidateProposalType | "unrelated";
   candidate: ApplicationCandidate | null;
+}
+
+export class CandidateNotPendingError extends Error {
+  constructor(id: string) {
+    super(`No pending candidate exists with id "${id}".`);
+    this.name = "CandidateNotPendingError";
+  }
+}
+
+export class CandidateMatchResolutionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CandidateMatchResolutionError";
+  }
+}
+
+export class CandidateValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CandidateValidationError";
+  }
 }
 
 export class LocalStore {
@@ -376,6 +406,7 @@ export class LocalStore {
                 candidate_json AS candidateJson,
                 proposal_type AS proposalType,
                 match_result_json AS matchResultJson,
+                selected_match_candidate_id AS selectedMatchCandidateId,
                 review_status AS reviewStatus,
                 created_at AS createdAt,
                 updated_at AS updatedAt
@@ -405,6 +436,7 @@ export class LocalStore {
                 candidate_json AS candidateJson,
                 proposal_type AS proposalType,
                 match_result_json AS matchResultJson,
+                selected_match_candidate_id AS selectedMatchCandidateId,
                 review_status AS reviewStatus,
                 created_at AS createdAt,
                 updated_at AS updatedAt
@@ -424,6 +456,25 @@ export class LocalStore {
       candidate: parseCandidate(candidateJson),
       matchResult: parseMatchResult(matchResultJson),
     }));
+  }
+
+  getApprovedCandidates(): StoredCandidate[] {
+    return this.getCandidatesByStatus("approved");
+  }
+
+  getCandidateCounts(): CandidateCounts {
+    const rows = this.database
+      .prepare(
+        `SELECT review_status AS reviewStatus, COUNT(*) AS count
+         FROM application_candidates
+         GROUP BY review_status`,
+      )
+      .all() as Array<{ reviewStatus: CandidateReviewStatus; count: number }>;
+    const counts: CandidateCounts = { pending: 0, approved: 0, dismissed: 0 };
+    for (const row of rows) {
+      counts[row.reviewStatus] = row.count;
+    }
+    return counts;
   }
 
   hasMessageExtraction(gmailMessageId: string): boolean {
@@ -502,19 +553,22 @@ export class LocalStore {
   updatePendingCandidate(
     id: string,
     candidate: ApplicationCandidate,
+    matchResult: CandidateMatchResult,
     updatedAt: string,
   ): void {
     validateTimestamp(updatedAt, "updatedAt");
+    const candidateJson = serializeCandidate(candidate);
     const result = this.database
       .prepare(
         `UPDATE application_candidates
-         SET candidate_json = ?, updated_at = ?
+         SET candidate_json = ?, match_result_json = ?,
+             selected_match_candidate_id = NULL, updated_at = ?
          WHERE id = ? AND review_status = 'pending'`,
       )
-      .run(serializeCandidate(candidate), updatedAt, id);
+      .run(candidateJson, serializeMatchResult(matchResult), updatedAt, id);
 
     if (result.changes !== 1) {
-      throw new Error(`No pending candidate exists with id "${id}".`);
+      throw new CandidateNotPendingError(id);
     }
   }
 
@@ -522,19 +576,123 @@ export class LocalStore {
     id: string,
     reviewStatus: Exclude<CandidateReviewStatus, "pending">,
     updatedAt: string,
+    selectedMatchCandidateId?: string,
   ): void {
     validateTimestamp(updatedAt, "updatedAt");
-    const result = this.database
-      .prepare(
-        `UPDATE application_candidates
-         SET review_status = ?, updated_at = ?
-         WHERE id = ? AND review_status = 'pending'`,
-      )
-      .run(reviewStatus, updatedAt, id);
+    this.database.transaction(() => {
+      const current = this.database
+        .prepare(
+          `SELECT proposal_type AS proposalType,
+                  match_result_json AS matchResultJson
+           FROM application_candidates
+           WHERE id = ? AND review_status = 'pending'`,
+        )
+        .get(id) as
+        | { proposalType: CandidateProposalType; matchResultJson: string }
+        | undefined;
+      if (!current) {
+        throw new CandidateNotPendingError(id);
+      }
 
-    if (result.changes !== 1) {
-      throw new Error(`No pending candidate exists with id "${id}".`);
-    }
+      let selectedId: string | null = null;
+      if (
+        reviewStatus === "approved" &&
+        current.proposalType === "status_update"
+      ) {
+        const matchResult = parseMatchResult(current.matchResultJson);
+        if (
+          matchResult.status !== "matched" &&
+          matchResult.status !== "ambiguous"
+        ) {
+          throw new CandidateMatchResolutionError(
+            "A status update must match an approved application before it can be approved.",
+          );
+        }
+        if (matchResult.status === "ambiguous" && !selectedMatchCandidateId) {
+          throw new CandidateMatchResolutionError(
+            "Choose which application this update belongs to before approving it.",
+          );
+        }
+        selectedId =
+          selectedMatchCandidateId ??
+          (matchResult.status === "matched"
+            ? matchResult.candidates[0]?.candidateId
+            : null) ??
+          null;
+        if (
+          selectedId &&
+          !matchResult.candidates.some(
+            (match) => match.candidateId === selectedId,
+          )
+        ) {
+          throw new CandidateMatchResolutionError(
+            "Choose an application from the proposed match list.",
+          );
+        }
+        if (selectedId) {
+          const target = this.database
+            .prepare(
+              `SELECT 1
+               FROM application_candidates
+               WHERE id = ? AND proposal_type = 'new_application'
+                 AND review_status = 'approved'`,
+            )
+            .get(selectedId);
+          if (!target) {
+            throw new CandidateMatchResolutionError(
+              "The selected application is no longer available for matching.",
+            );
+          }
+        }
+      } else if (selectedMatchCandidateId) {
+        throw new CandidateMatchResolutionError(
+          "A match can only be selected for a status update.",
+        );
+      }
+
+      const result = this.database
+        .prepare(
+          `UPDATE application_candidates
+           SET review_status = ?, selected_match_candidate_id = ?, updated_at = ?
+           WHERE id = ? AND review_status = 'pending'`,
+        )
+        .run(reviewStatus, selectedId, updatedAt, id);
+      if (result.changes !== 1) {
+        throw new CandidateNotPendingError(id);
+      }
+    })();
+  }
+
+  private getCandidatesByStatus(
+    reviewStatus: CandidateReviewStatus,
+  ): StoredCandidate[] {
+    const rows = this.database
+      .prepare(
+        `SELECT id,
+                source_gmail_message_id AS sourceGmailMessageId,
+                candidate_json AS candidateJson,
+                proposal_type AS proposalType,
+                match_result_json AS matchResultJson,
+                selected_match_candidate_id AS selectedMatchCandidateId,
+                review_status AS reviewStatus,
+                created_at AS createdAt,
+                updated_at AS updatedAt
+         FROM application_candidates
+         WHERE review_status = ?
+         ORDER BY created_at, id`,
+      )
+      .all(reviewStatus) as Array<
+      Omit<StoredCandidate, "candidate" | "matchResult"> & {
+        candidateJson: string;
+        matchResultJson: string;
+      }
+    >;
+
+    return rows.map(({ candidateJson, matchResultJson, ...row }) => ({
+      ...row,
+      candidate: parseCandidate(candidateJson),
+      matchResult: parseMatchResult(matchResultJson),
+    }));
   }
 }
 
@@ -542,6 +700,19 @@ export function openLocalStore(
   databasePath = getDefaultDatabasePath(),
 ): LocalStore {
   return new LocalStore(openApplyFlowDatabase(databasePath));
+}
+
+export function validateApplicationCandidate(
+  value: unknown,
+): ApplicationCandidate {
+  try {
+    return parseCandidate(serializeCandidate(value));
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new CandidateValidationError(error.message);
+    }
+    throw error;
+  }
 }
 
 function validateTimestamp(value: string, field: string): void {
@@ -595,7 +766,25 @@ function parseMatchResult(value: string): CandidateMatchResult {
       String(record.status),
     ) ||
     typeof record.reason !== "string" ||
-    !Array.isArray(record.candidates)
+    !Array.isArray(record.candidates) ||
+    !record.candidates.every(
+      (match) =>
+        typeof match === "object" &&
+        match !== null &&
+        !Array.isArray(match) &&
+        typeof match.candidateId === "string" &&
+        (match.company === null || typeof match.company === "string") &&
+        (match.role === null || typeof match.role === "string") &&
+        typeof match.companySimilarity === "number" &&
+        match.companySimilarity >= 0 &&
+        match.companySimilarity <= 1 &&
+        typeof match.roleSimilarity === "number" &&
+        match.roleSimilarity >= 0 &&
+        match.roleSimilarity <= 1 &&
+        typeof match.score === "number" &&
+        match.score >= 0 &&
+        match.score <= 1,
+    )
   ) {
     throw new Error("Stored candidate match data is invalid.");
   }
@@ -604,6 +793,11 @@ function parseMatchResult(value: string): CandidateMatchResult {
     reason: record.reason,
     candidates: record.candidates as CandidateMatchResult["candidates"],
   };
+}
+
+function serializeMatchResult(result: CandidateMatchResult): string {
+  parseMatchResult(JSON.stringify(result));
+  return JSON.stringify(result);
 }
 
 function serializeCandidate(candidate: unknown): string {

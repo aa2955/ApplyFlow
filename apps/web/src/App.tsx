@@ -28,10 +28,94 @@ interface ApiError {
   error?: string;
 }
 
+type ApplicationStatus =
+  | "Saved"
+  | "Applied"
+  | "Assessment"
+  | "Interview"
+  | "Offer"
+  | "Rejected"
+  | "Withdrawn"
+  | "On Hold";
+
+interface ApplicationCandidate {
+  company: string | null;
+  role: string | null;
+  location: string | null;
+  jobUrl: string | null;
+  dateApplied: string | null;
+  status: ApplicationStatus | null;
+  lastUpdated: string | null;
+  nextStep: string | null;
+  contact: string | null;
+  notes: string | null;
+}
+
+interface CandidateMatch {
+  candidateId: string;
+  company: string | null;
+  role: string | null;
+  companySimilarity: number;
+  roleSimilarity: number;
+  score: number;
+}
+
+interface ReviewCandidate {
+  id: string;
+  updatedAt: string;
+  sourceGmailMessageId: string;
+  candidate: ApplicationCandidate;
+  proposalType: "new_application" | "status_update";
+  matchResult: {
+    status: "not_evaluated" | "no_match" | "matched" | "ambiguous";
+    reason: string;
+    candidates: CandidateMatch[];
+  };
+  selectedMatchCandidateId: string | null;
+  sourceMessage: {
+    sender: string;
+    subject: string;
+    receivedAt: string;
+    snippet: string;
+    bodyText: string;
+  };
+}
+
+interface CandidateCounts {
+  pending: number;
+  approved: number;
+  dismissed: number;
+}
+
+interface CandidateQueueResponse {
+  candidates: ReviewCandidate[];
+  counts: CandidateCounts;
+}
+
+const APPLICATION_STATUSES: readonly ApplicationStatus[] = [
+  "Saved",
+  "Applied",
+  "Assessment",
+  "Interview",
+  "Offer",
+  "Rejected",
+  "Withdrawn",
+  "On Hold",
+];
+
 export default function App() {
   const [settings, setSettings] = useState<ScanSettings | null>(null);
   const [latestScan, setLatestScan] = useState<ScanRun | null>(null);
   const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null);
+  const [reviewCandidates, setReviewCandidates] = useState<ReviewCandidate[]>(
+    [],
+  );
+  const [candidateCounts, setCandidateCounts] = useState<CandidateCounts>({
+    pending: 0,
+    approved: 0,
+    dismissed: 0,
+  });
+  const [reviewActionId, setReviewActionId] = useState<string | null>(null);
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [gmailEmail, setGmailEmail] = useState("");
   const [initialScanDate, setInitialScanDate] = useState("");
@@ -53,13 +137,23 @@ export default function App() {
 
     async function loadState() {
       try {
-        const [settingsResponse, scanResponse, gmailResponse] =
-          await Promise.all([
-            fetch("/api/settings"),
-            fetch("/api/scans/latest"),
-            fetch("/api/gmail/status"),
-          ]);
-        if (!settingsResponse.ok || !scanResponse.ok || !gmailResponse.ok) {
+        const [
+          settingsResponse,
+          scanResponse,
+          gmailResponse,
+          candidatesResponse,
+        ] = await Promise.all([
+          fetch("/api/settings"),
+          fetch("/api/scans/latest"),
+          fetch("/api/gmail/status"),
+          fetch("/api/candidates"),
+        ]);
+        if (
+          !settingsResponse.ok ||
+          !scanResponse.ok ||
+          !gmailResponse.ok ||
+          !candidatesResponse.ok
+        ) {
           throw new Error("Could not load local ApplyFlow data.");
         }
 
@@ -70,10 +164,14 @@ export default function App() {
           scan: ScanRun | null;
         };
         const gmailBody = (await gmailResponse.json()) as GmailStatus;
+        const candidatesBody =
+          (await candidatesResponse.json()) as CandidateQueueResponse;
         if (active) {
           setSettings(settingsBody.settings);
           setLatestScan(scanBody.scan);
           setGmailStatus(gmailBody);
+          setReviewCandidates(candidatesBody.candidates);
+          setCandidateCounts(candidatesBody.counts);
           setInitialScanDate(
             settingsBody.settings
               ? toLocalDateInput(settingsBody.settings.initialScanAt)
@@ -240,6 +338,13 @@ export default function App() {
             }
           : current,
       );
+      try {
+        await refreshCandidates();
+      } catch {
+        setError(
+          "The scan completed, but the review queue could not be refreshed.",
+        );
+      }
       setNotice(
         `Scan complete. Saved ${body.result.messagesStored} new message(s) from ${body.result.pagesStored} page(s).`,
       );
@@ -327,6 +432,101 @@ export default function App() {
     if (response.ok) {
       const body = (await response.json()) as { scan: ScanRun | null };
       setLatestScan(body.scan);
+    }
+  }
+
+  async function refreshCandidates(): Promise<void> {
+    const response = await fetch("/api/candidates");
+    if (!response.ok) {
+      throw new Error("Could not refresh the candidate review queue.");
+    }
+    const body = (await response.json()) as CandidateQueueResponse;
+    setReviewCandidates(body.candidates);
+    setCandidateCounts(body.counts);
+  }
+
+  async function saveReviewCandidate(
+    id: string,
+    candidate: ApplicationCandidate,
+  ): Promise<void> {
+    setError(null);
+    setNotice(null);
+    setReviewActionId(id);
+    try {
+      const response = await fetch(
+        `/api/candidates/${encodeURIComponent(id)}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ candidate }),
+        },
+      );
+      const body = (await response.json()) as
+        { candidate: ReviewCandidate } | ApiError;
+      if (!response.ok || !("candidate" in body)) {
+        throw new Error(
+          "error" in body ? body.error : "Could not save this candidate.",
+        );
+      }
+      setReviewCandidates((current) =>
+        current.map((item) => (item.id === id ? body.candidate : item)),
+      );
+      setNotice(
+        "Candidate details saved; any status-update match was recalculated.",
+      );
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Could not save this candidate.",
+      );
+    } finally {
+      setReviewActionId(null);
+    }
+  }
+
+  async function decideReviewCandidate(
+    id: string,
+    reviewStatus: "approved" | "dismissed",
+    selectedMatchCandidateId?: string,
+  ): Promise<void> {
+    setError(null);
+    setNotice(null);
+    setReviewActionId(id);
+    try {
+      const response = await fetch(
+        `/api/candidates/${encodeURIComponent(id)}/decision`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ reviewStatus, selectedMatchCandidateId }),
+        },
+      );
+      const body = (await response.json()) as
+        | { status: "approved" | "dismissed"; counts: CandidateCounts }
+        | ApiError;
+      if (!response.ok || !("counts" in body)) {
+        throw new Error(
+          "error" in body ? body.error : "Could not save your review decision.",
+        );
+      }
+      setReviewCandidates((current) =>
+        current.filter((candidate) => candidate.id !== id),
+      );
+      setCandidateCounts(body.counts);
+      setNotice(
+        body.status === "approved"
+          ? "Candidate approved and saved locally. No workbook was changed."
+          : "Candidate dismissed and saved locally.",
+      );
+    } catch (decisionError) {
+      setError(
+        decisionError instanceof Error
+          ? decisionError.message
+          : "Could not save your review decision.",
+      );
+    } finally {
+      setReviewActionId(null);
     }
   }
 
@@ -601,11 +801,318 @@ export default function App() {
         )}
       </section>
 
+      <section className="review-card" aria-labelledby="review-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">YOUR REVIEW</p>
+            <h2 id="review-title">Application candidates</h2>
+          </div>
+          <span
+            className="review-count"
+            aria-label={`${candidateCounts.pending} pending`}
+          >
+            {candidateCounts.pending} pending
+          </span>
+        </div>
+        <div className="review-summary" aria-label="Review totals">
+          <span>Approved: {candidateCounts.approved}</span>
+          <span>Dismissed: {candidateCounts.dismissed}</span>
+        </div>
+        {reviewCandidates.length === 0 ? (
+          <p className="field-help empty-review">
+            {isLoading
+              ? "Loading saved review candidates…"
+              : "No candidates are waiting for review. New scan results will appear here."}
+          </p>
+        ) : (
+          <div className="candidate-list">
+            {reviewCandidates.map((candidate) => (
+              <ReviewCandidateCard
+                key={`${candidate.id}-${candidate.updatedAt}`}
+                candidate={candidate}
+                disabled={reviewActionId !== null}
+                saving={reviewActionId === candidate.id}
+                onSave={(updated) =>
+                  void saveReviewCandidate(candidate.id, updated)
+                }
+                onDecision={(status, selectedId) =>
+                  void decideReviewCandidate(candidate.id, status, selectedId)
+                }
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
       <p className="privacy-note">
         Gmail access is read-only. Review candidates before any workbook
         changes; this build does not modify your workbook.
       </p>
     </main>
+  );
+}
+
+function ReviewCandidateCard({
+  candidate,
+  disabled,
+  saving,
+  onSave,
+  onDecision,
+}: {
+  candidate: ReviewCandidate;
+  disabled: boolean;
+  saving: boolean;
+  onSave: (candidate: ApplicationCandidate) => void;
+  onDecision: (
+    status: "approved" | "dismissed",
+    selectedMatchCandidateId?: string,
+  ) => void;
+}) {
+  const [draft, setDraft] = useState(candidate.candidate);
+  const initialMatch =
+    candidate.selectedMatchCandidateId ??
+    (candidate.matchResult.status === "matched"
+      ? candidate.matchResult.candidates[0]?.candidateId
+      : undefined);
+  const [selectedMatchCandidateId, setSelectedMatchCandidateId] = useState(
+    initialMatch ?? "",
+  );
+
+  function updateField(field: keyof ApplicationCandidate, value: string): void {
+    setDraft((current) => ({ ...current, [field]: value || null }));
+  }
+
+  const canApprove =
+    candidate.proposalType !== "status_update" ||
+    (candidate.matchResult.status === "matched" &&
+      candidate.matchResult.candidates.length > 0) ||
+    (candidate.matchResult.status === "ambiguous" &&
+      Boolean(selectedMatchCandidateId));
+
+  return (
+    <article className="candidate-card">
+      <div className="candidate-heading">
+        <div>
+          <span className={`proposal-badge proposal-${candidate.proposalType}`}>
+            {candidate.proposalType === "new_application"
+              ? "New application"
+              : "Status update"}
+          </span>
+          <h3>
+            {draft.company || "Company not identified"}
+            {draft.role ? ` · ${draft.role}` : ""}
+          </h3>
+        </div>
+        {candidate.proposalType === "status_update" && (
+          <span className={`match-badge match-${candidate.matchResult.status}`}>
+            {candidate.matchResult.status.replace("_", " ")}
+          </span>
+        )}
+      </div>
+
+      <div className="source-context">
+        <strong>{candidate.sourceMessage.subject || "(no subject)"}</strong>
+        <span>
+          {candidate.sourceMessage.sender} ·{" "}
+          {formatDateTime(candidate.sourceMessage.receivedAt)}
+        </span>
+        <p>{candidate.sourceMessage.snippet}</p>
+        <details>
+          <summary>View source email</summary>
+          <p className="source-body">{candidate.sourceMessage.bodyText}</p>
+        </details>
+      </div>
+
+      {candidate.proposalType === "status_update" && (
+        <div className="match-explanation">
+          <p>{candidate.matchResult.reason}</p>
+          {candidate.matchResult.candidates.length > 0 && (
+            <ul>
+              {candidate.matchResult.candidates.map((match) => (
+                <li key={match.candidateId}>
+                  {(match.company || "Unknown company") +
+                    (match.role ? ` · ${match.role}` : "")}
+                  {`: company ${Math.round(match.companySimilarity * 100)}%, role ${Math.round(match.roleSimilarity * 100)}%, combined ${Math.round(match.score * 100)}%`}
+                </li>
+              ))}
+            </ul>
+          )}
+          {candidate.matchResult.status === "ambiguous" && (
+            <div className="match-choice">
+              <label htmlFor={`match-${candidate.id}`}>
+                Choose the existing application for this update
+              </label>
+              <select
+                id={`match-${candidate.id}`}
+                value={selectedMatchCandidateId}
+                disabled={disabled}
+                onChange={(event) =>
+                  setSelectedMatchCandidateId(event.target.value)
+                }
+              >
+                <option value="">Select an application</option>
+                {candidate.matchResult.candidates.map((match) => (
+                  <option key={match.candidateId} value={match.candidateId}>
+                    {(match.company || "Unknown company") +
+                      (match.role ? ` · ${match.role}` : "")}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="candidate-fields">
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="company"
+          label="Company"
+          value={draft.company}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="role"
+          label="Role"
+          value={draft.role}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="location"
+          label="Location"
+          value={draft.location}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="jobUrl"
+          label="Job URL"
+          value={draft.jobUrl}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="dateApplied"
+          label="Date applied"
+          value={draft.dateApplied}
+          onChange={updateField}
+          disabled={disabled}
+          type="date"
+        />
+        <div className="candidate-field">
+          <label htmlFor={`status-${candidate.id}`}>Status</label>
+          <select
+            id={`status-${candidate.id}`}
+            value={draft.status ?? ""}
+            disabled={disabled}
+            onChange={(event) => updateField("status", event.target.value)}
+          >
+            <option value="">Not specified</option>
+            {APPLICATION_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {status}
+              </option>
+            ))}
+          </select>
+        </div>
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="lastUpdated"
+          label="Last updated"
+          value={draft.lastUpdated}
+          onChange={updateField}
+          disabled={disabled}
+          type="date"
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="nextStep"
+          label="Next step"
+          value={draft.nextStep}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <CandidateTextField
+          candidateId={candidate.id}
+          field="contact"
+          label="Contact"
+          value={draft.contact}
+          onChange={updateField}
+          disabled={disabled}
+        />
+        <div className="candidate-field candidate-notes">
+          <label htmlFor={`notes-${candidate.id}`}>Notes</label>
+          <textarea
+            id={`notes-${candidate.id}`}
+            value={draft.notes ?? ""}
+            disabled={disabled}
+            rows={3}
+            onChange={(event) => updateField("notes", event.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="candidate-actions">
+        <button type="button" disabled={disabled} onClick={() => onSave(draft)}>
+          {saving ? "Saving…" : "Save edits"}
+        </button>
+        <button
+          className="primary-button"
+          type="button"
+          disabled={disabled || !canApprove}
+          onClick={() =>
+            onDecision("approved", selectedMatchCandidateId || undefined)
+          }
+        >
+          Approve
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onDecision("dismissed")}
+        >
+          Dismiss
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function CandidateTextField({
+  candidateId,
+  field,
+  label,
+  value,
+  onChange,
+  disabled,
+  type = "text",
+}: {
+  candidateId: string;
+  field: keyof ApplicationCandidate;
+  label: string;
+  value: string | null;
+  onChange: (field: keyof ApplicationCandidate, value: string) => void;
+  disabled: boolean;
+  type?: "text" | "date";
+}) {
+  const id = `${candidateId}-${field}`;
+  return (
+    <div className="candidate-field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        type={type}
+        value={value ?? ""}
+        disabled={disabled}
+        onChange={(event) => onChange(field, event.target.value)}
+      />
+    </div>
   );
 }
 

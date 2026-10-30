@@ -52,6 +52,9 @@ describe("App", () => {
             status: "unconfigured",
           });
         }
+        if (url === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
+        }
         throw new Error(`Unexpected request: ${url}`);
       }),
     );
@@ -140,6 +143,9 @@ describe("App", () => {
             status: "unconfigured",
           });
         }
+        if (String(input) === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
+        }
         throw new Error(`Unexpected request: ${String(input)}`);
       }),
     );
@@ -174,6 +180,9 @@ describe("App", () => {
             geminiConfigured: true,
             status: "disconnected",
           });
+        }
+        if (url === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
         }
         if (url === "/api/gmail/oauth/start" && init?.method === "POST") {
           return Response.json({
@@ -235,6 +244,9 @@ describe("App", () => {
             status: "connected",
           });
         }
+        if (url === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
+        }
         if (url === "/api/scans" && init?.method === "POST") {
           return Response.json({
             result: {
@@ -271,4 +283,166 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Edit date" })).toBeNull();
     expect(screen.getByLabelText("First scan date")).toBeDisabled();
   });
+
+  it("edits and approves a status update only after selecting its ambiguous match", async () => {
+    const candidate = createAmbiguousCandidate();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/settings") {
+          return Response.json({ settings: null });
+        }
+        if (url === "/api/scans/latest") {
+          return Response.json({ scan: null });
+        }
+        if (url === "/api/gmail/status") {
+          return Response.json({
+            available: false,
+            scanAvailable: false,
+            geminiConfigured: false,
+            status: "unconfigured",
+          });
+        }
+        if (url === "/api/candidates") {
+          return Response.json({
+            candidates: [candidate],
+            counts: { pending: 1, approved: 2, dismissed: 0 },
+          });
+        }
+        if (
+          url === `/api/candidates/${candidate.id}` &&
+          init?.method === "PUT"
+        ) {
+          const payload = JSON.parse(String(init.body)) as {
+            candidate: typeof candidate.candidate;
+          };
+          return Response.json({
+            candidate: {
+              ...candidate,
+              candidate: payload.candidate,
+              updatedAt: "2026-10-29T12:30:00.000Z",
+            },
+          });
+        }
+        if (
+          url === `/api/candidates/${candidate.id}/decision` &&
+          init?.method === "POST"
+        ) {
+          return Response.json({
+            status: "approved",
+            counts: { pending: 0, approved: 3, dismissed: 0 },
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+
+    render(<App />);
+
+    expect(await screen.findByText("Application received")).toBeInTheDocument();
+    const approveButton = screen.getByRole("button", { name: "Approve" });
+    expect(approveButton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Company"), {
+      target: { value: "Edited Example Corp" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save edits" }));
+    expect(
+      await screen.findByText(
+        "Candidate details saved; any status-update match was recalculated.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/candidates/${candidate.id}`,
+      expect.objectContaining({
+        method: "PUT",
+        body: expect.stringContaining("Edited Example Corp"),
+      }),
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Choose the existing application for this update"),
+      { target: { value: "application-1" } },
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    expect(
+      await screen.findByText(
+        "Candidate approved and saved locally. No workbook was changed.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/candidates/${candidate.id}/decision`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          reviewStatus: "approved",
+          selectedMatchCandidateId: "application-1",
+        }),
+      }),
+    );
+    expect(screen.queryByText("Application received")).toBeNull();
+  });
 });
+
+function emptyCandidateQueue() {
+  return {
+    candidates: [],
+    counts: { pending: 0, approved: 0, dismissed: 0 },
+  };
+}
+
+function createAmbiguousCandidate() {
+  return {
+    id: "status-proposal",
+    updatedAt: "2026-10-29T12:00:00.000Z",
+    sourceGmailMessageId: "message-1",
+    candidate: {
+      company: "Example Corp",
+      role: "Software Engineer",
+      location: null,
+      jobUrl: null,
+      dateApplied: null,
+      status: "Interview" as const,
+      lastUpdated: null,
+      nextStep: null,
+      contact: null,
+      notes: null,
+    },
+    proposalType: "status_update" as const,
+    matchResult: {
+      status: "ambiguous" as const,
+      reason: "Two possible applications need your review.",
+      candidates: [
+        {
+          candidateId: "application-1",
+          company: "Example Corp",
+          role: "Software Engineer",
+          companySimilarity: 1,
+          roleSimilarity: 1,
+          score: 1,
+        },
+        {
+          candidateId: "application-2",
+          company: "Example Corp",
+          role: "Software Engineer",
+          companySimilarity: 1,
+          roleSimilarity: 1,
+          score: 1,
+        },
+      ],
+    },
+    selectedMatchCandidateId: null,
+    sourceMessage: {
+      sender: "recruiting@example.com",
+      subject: "Application received",
+      receivedAt: "2026-10-29T12:00:00.000Z",
+      snippet: "Your interview is scheduled.",
+      bodyText: "We would like to schedule your interview.",
+    },
+  };
+}

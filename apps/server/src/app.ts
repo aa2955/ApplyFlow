@@ -12,13 +12,18 @@ import {
   GmailOAuthService,
 } from "./auth/gmail-oauth.js";
 import {
+  CandidateMatchResolutionError,
+  CandidateNotPendingError,
+  CandidateValidationError,
   InitialScanDateEditError,
+  validateApplicationCandidate,
   type LocalStore,
 } from "./storage/local-store.js";
 import {
   GeminiExtractionError,
   type MessageExtractor,
 } from "./scans/gemini-extractor.js";
+import { matchApplicationUpdate } from "./scans/application-matcher.js";
 
 export interface AppOptions {
   store?: LocalStore;
@@ -184,6 +189,129 @@ export function createApp(options: AppOptions = {}) {
     app.get("/api/scans/latest", async () => ({
       scan: store.getLatestScanRun(),
     }));
+
+    app.get("/api/candidates", async () => ({
+      candidates: store.getPendingCandidates().map((candidate) => {
+        const sourceMessage = store.getSourceMessage(
+          candidate.sourceGmailMessageId,
+        );
+        if (!sourceMessage) {
+          throw new Error(
+            `Source message "${candidate.sourceGmailMessageId}" is missing for candidate "${candidate.id}".`,
+          );
+        }
+        return { ...candidate, sourceMessage };
+      }),
+      counts: store.getCandidateCounts(),
+    }));
+
+    app.put<{
+      Params: { id: string };
+      Body: { candidate?: unknown };
+    }>("/api/candidates/:id", async (request, reply) => {
+      let candidate;
+      try {
+        candidate = validateApplicationCandidate(request.body?.candidate);
+      } catch (error) {
+        if (error instanceof CandidateValidationError) {
+          return reply.code(400).send({ error: error.message });
+        }
+        throw error;
+      }
+
+      const current = store
+        .getPendingCandidates()
+        .find((item) => item.id === request.params.id);
+      if (!current) {
+        return reply.code(404).send({
+          error: `No pending candidate exists with id "${request.params.id}".`,
+        });
+      }
+      const matchResult =
+        current.proposalType === "status_update"
+          ? matchApplicationUpdate(candidate, store.getApprovedApplications())
+          : {
+              status: "not_evaluated" as const,
+              reason:
+                "New application event; no existing-application match was proposed.",
+              candidates: [],
+            };
+
+      try {
+        store.updatePendingCandidate(
+          current.id,
+          candidate,
+          matchResult,
+          new Date().toISOString(),
+        );
+      } catch (error) {
+        if (error instanceof CandidateNotPendingError) {
+          return reply.code(404).send({ error: error.message });
+        }
+        throw error;
+      }
+
+      const updated = store
+        .getPendingCandidates()
+        .find((item) => item.id === current.id);
+      if (!updated) {
+        throw new Error(`Updated candidate "${current.id}" was not found.`);
+      }
+      const sourceMessage = store.getSourceMessage(
+        updated.sourceGmailMessageId,
+      );
+      if (!sourceMessage) {
+        throw new Error(
+          `Source message "${updated.sourceGmailMessageId}" is missing for candidate "${updated.id}".`,
+        );
+      }
+      return { candidate: { ...updated, sourceMessage } };
+    });
+
+    app.post<{
+      Params: { id: string };
+      Body: {
+        reviewStatus?: string;
+        selectedMatchCandidateId?: string;
+      };
+    }>("/api/candidates/:id/decision", async (request, reply) => {
+      const reviewStatus = request.body?.reviewStatus;
+      if (reviewStatus !== "approved" && reviewStatus !== "dismissed") {
+        return reply
+          .code(400)
+          .send({ error: "Choose approved or dismissed for this candidate." });
+      }
+      const selectedMatchCandidateId = request.body?.selectedMatchCandidateId;
+      if (
+        selectedMatchCandidateId !== undefined &&
+        typeof selectedMatchCandidateId !== "string"
+      ) {
+        return reply.code(400).send({
+          error: "Choose an application from the proposed match list.",
+        });
+      }
+
+      try {
+        store.decideCandidate(
+          request.params.id,
+          reviewStatus,
+          new Date().toISOString(),
+          selectedMatchCandidateId,
+        );
+      } catch (error) {
+        if (error instanceof CandidateNotPendingError) {
+          return reply.code(404).send({ error: error.message });
+        }
+        if (error instanceof CandidateMatchResolutionError) {
+          return reply.code(409).send({ error: error.message });
+        }
+        throw error;
+      }
+      return {
+        status: reviewStatus,
+        counts: store.getCandidateCounts(),
+      };
+    });
 
     app.post("/api/scans", async (request, reply) => {
       if (!options.messagePageSource) {

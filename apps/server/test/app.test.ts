@@ -235,6 +235,132 @@ describe("API", () => {
     expect(store.getApprovedApplications()[0].candidate.status).toBe("Applied");
   });
 
+  it("serves source context and requires a target choice before approving an ambiguous update", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const sourceOne = { ...message, gmailMessageId: "gmail-app-1" };
+    const sourceTwo = { ...message, gmailMessageId: "gmail-app-2" };
+    const updateSource = { ...message, gmailMessageId: "gmail-update" };
+    store.storeFetchedMessages([sourceOne, sourceTwo, updateSource]);
+    const application = {
+      company: "Example Corp",
+      role: "Software Engineer",
+      location: null,
+      jobUrl: null,
+      dateApplied: null,
+      status: "Applied" as const,
+      lastUpdated: null,
+      nextStep: null,
+      contact: null,
+      notes: null,
+    };
+    store.addCandidate(
+      "application-1",
+      sourceOne.gmailMessageId,
+      application,
+      message.receivedAt,
+    );
+    store.addCandidate(
+      "application-2",
+      sourceTwo.gmailMessageId,
+      application,
+      message.receivedAt,
+    );
+    store.decideCandidate("application-1", "approved", message.receivedAt);
+    store.decideCandidate("application-2", "approved", message.receivedAt);
+    store.recordMessageExtraction(
+      updateSource.gmailMessageId,
+      {
+        schemaVersion: 2,
+        kind: "status_update",
+        candidate: {
+          ...application,
+          company: "Unrecognized Company",
+          status: "Interview",
+        },
+      },
+      {
+        status: "no_match",
+        reason: "No approved application was similar enough.",
+        candidates: [],
+      },
+      "status-proposal",
+      message.receivedAt,
+    );
+    const app = createApp({ store });
+    apps.push(app);
+
+    const queueResponse = await app.inject({
+      method: "GET",
+      url: "/api/candidates",
+    });
+    expect(queueResponse.statusCode).toBe(200);
+    expect(queueResponse.json()).toMatchObject({
+      counts: { pending: 1, approved: 2, dismissed: 0 },
+      candidates: [
+        {
+          id: "status-proposal",
+          proposalType: "status_update",
+          sourceMessage: {
+            subject: updateSource.subject,
+            sender: updateSource.sender,
+            snippet: updateSource.snippet,
+          },
+        },
+      ],
+    });
+
+    const edited = await app.inject({
+      method: "PUT",
+      url: "/api/candidates/status-proposal",
+      payload: {
+        candidate: { ...application, status: "Interview" },
+      },
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().candidate).toMatchObject({
+      candidate: { company: "Example Corp", status: "Interview" },
+      matchResult: {
+        status: "ambiguous",
+        candidates: [
+          { candidateId: "application-1" },
+          { candidateId: "application-2" },
+        ],
+      },
+    });
+
+    const missingChoice = await app.inject({
+      method: "POST",
+      url: "/api/candidates/status-proposal/decision",
+      payload: { reviewStatus: "approved" },
+    });
+    expect(missingChoice.statusCode).toBe(409);
+    expect(store.getPendingCandidates()).toHaveLength(1);
+
+    const approved = await app.inject({
+      method: "POST",
+      url: "/api/candidates/status-proposal/decision",
+      payload: {
+        reviewStatus: "approved",
+        selectedMatchCandidateId: "application-2",
+      },
+    });
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json()).toMatchObject({
+      status: "approved",
+      counts: { pending: 0, approved: 3, dismissed: 0 },
+    });
+    expect(
+      store
+        .getApprovedCandidates()
+        .find((candidate) => candidate.id === "status-proposal"),
+    ).toMatchObject({
+      id: "status-proposal",
+      selectedMatchCandidateId: "application-2",
+      reviewStatus: "approved",
+    });
+  });
+
   afterEach(async () => {
     await Promise.all(apps.map((app) => app.close()));
     rmSync(directory, { recursive: true, force: true });
