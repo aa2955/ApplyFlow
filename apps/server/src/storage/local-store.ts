@@ -17,6 +17,14 @@ export interface ScanRun {
   windowEnd: string;
 }
 
+export type ScanRunStatus = "running" | "completed" | "failed";
+
+export interface StoredScanRun extends ScanRun {
+  status: ScanRunStatus;
+  completedAt: string | null;
+  failureCode: string | null;
+}
+
 export interface SourceMessage {
   gmailMessageId: string;
   receivedAt: string;
@@ -78,6 +86,25 @@ export class LocalStore {
          WHERE id = 1`,
       )
       .get() as ScanSettings | undefined;
+
+    return row ?? null;
+  }
+
+  getLatestScanRun(): StoredScanRun | null {
+    const row = this.database
+      .prepare(
+        `SELECT id,
+                started_at AS startedAt,
+                window_start AS windowStart,
+                window_end AS windowEnd,
+                status,
+                completed_at AS completedAt,
+                failure_code AS failureCode
+         FROM scan_runs
+         ORDER BY started_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get() as StoredScanRun | undefined;
 
     return row ?? null;
   }
