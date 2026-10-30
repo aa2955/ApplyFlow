@@ -48,6 +48,7 @@ for retention and repository-setting guidance.
 
 - Never commit OAuth credentials, access tokens, API keys, or personal email content.
 - Keep secrets in ignored local environment/configuration files; commit only non-secret examples such as `.env.example`.
+- The SQLite persistence foundation stores data in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). It is not wired into the running API yet. The database is not encrypted by SQLite itself; startup integration must recover interrupted scans before accepting a new scan.
 - Only send the minimum relevant email text to Gemini after the integration is implemented. Gemini free-tier data handling and quotas must be revisited before production use.
 - Workbook drafts and populated exports are personal data. Store them outside version control.
 - Gmail access is intended to be read-only and scans are intended to be user-initiated. These features are not implemented yet.
@@ -57,3 +58,5 @@ for retention and repository-setting guidance.
 The first scan will start at a date chosen during setup. Subsequent on-demand scans will continue from a saved checkpoint. Extracted candidates will be reviewed before writing; later messages will update an existing company/role only when the match is clear. Message IDs will be used for deduplication, and failed or incomplete scans must not advance the checkpoint.
 
 The workbook will be supplied by the user. ApplyFlow should preserve its layout and formatting when adding approved applications or updating clear matches; this repository does not include a starter workbook.
+
+See [the architecture and scope](docs/architecture.md) for the proposed component design, implementation order, and the separately recorded future networking-digest idea.

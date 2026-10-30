@@ -1,0 +1,222 @@
+# ApplyFlow architecture
+
+## Status and scope
+
+This document records the current product boundary and a proposed architecture
+for the first usable version. The product requirements below are confirmed;
+the component design is a starting point to review as implementation proceeds,
+not a claim that every technical decision is final.
+
+ApplyFlow is a local-only, single-user personal application. Its first usable
+version is focused on tracking job applications from the user's Gmail and
+writing user-approved updates to the user's own Excel workbook. Gmail scanning
+is on demand, not scheduled.
+
+Local-only describes where the app runs and where its working data is kept. It
+does not mean that integrations have no external data flow: Gmail access uses
+Google APIs, and relevant email text may be sent to Gemini for extraction after
+the user configures that integration. These data flows must be visible and
+limited to the minimum required.
+
+## Confirmed product requirements
+
+- Gmail access is read-only and the user starts each scan.
+- The first scan begins at a date chosen during setup. Later scans resume from
+  the last successfully completed checkpoint through the scan time.
+- Fetched messages and unreviewed candidates are preserved locally. Gmail
+  message IDs are used for deduplication.
+- An incomplete or failed scan must not advance the checkpoint.
+- Gemini extracts candidate application information. The user reviews and
+  approves candidates before workbook changes are made.
+- Later messages update an existing company/role only when the match is clear.
+- The user supplies the workbook. Preserve its layout and formatting, and
+  produce a populated copy rather than committing personal workbook data.
+- OAuth credentials, tokens, API keys, email content, and workbook data do not
+  belong in source control or CI.
+- The future daily networking digest described below is not part of this first
+  version.
+
+## Proposed component design
+
+Start with a local modular monolith: one browser UI and one loopback-only API,
+with clear internal boundaries rather than separately deployed services.
+
+### Proposed tech stack and boundaries
+
+Solid borders show the local application. Dashed borders show external
+services or user-selected local files. The workbook library is not selected
+yet.
+
+```mermaid
+flowchart LR
+  subgraph LocalMachine["User's computer"]
+    UI["Browser UI<br/>React + TypeScript"]
+    DevServer["Frontend toolchain<br/>Vite"]
+    API["Local API<br/>Node.js + Fastify<br/>127.0.0.1"]
+    Workflows["Application workflows<br/>scan, review, export"]
+    GmailAdapter["Gmail adapter"]
+    GeminiAdapter["Extraction adapter"]
+    WorkbookAdapter["Workbook adapter<br/>.xlsx library TBD"]
+    Store["Persistence adapter<br/>better-sqlite3"]
+    DB[("SQLite database<br/>OS application-data folder")]
+    Workbook[("User's .xlsx workbook<br/>local file")]
+  end
+
+  Gmail["Google Gmail API<br/>read-only"]
+  Gemini["Google Gemini API<br/>minimum relevant email text"]
+
+  UI -->|"local HTTP API"| API
+  DevServer -. "serves UI in development" .-> UI
+  API --> Workflows
+  Workflows --> GmailAdapter
+  Workflows --> GeminiAdapter
+  Workflows --> WorkbookAdapter
+  Workflows --> Store
+  GmailAdapter -.->|"OAuth, read-only messages"| Gmail
+  GeminiAdapter -.->|"relevant message content"| Gemini
+  WorkbookAdapter -.->|"read template / write populated copy"| Workbook
+  Store --> DB
+```
+
+The current React/TypeScript/Vite frontend, Fastify API, and SQLite foundation
+fit this proposal. SQLite is local application state, not a hosted database.
+The API should continue binding only to loopback. Gmail, Gemini, and workbook
+libraries should be behind adapters so their provider-specific details do not
+leak into the UI or application workflows.
+
+### Responsibilities
+
+- **Browser UI:** setup, explicit scan initiation, scan progress/errors,
+  candidate review/edit/approve/dismiss, and workbook selection/export.
+- **API/application workflows:** validate requests and coordinate scanning,
+  extraction, candidate review, and approved workbook writes.
+- **Gmail adapter:** read messages in the requested date window and expose a
+  stable message ID plus only the fields needed by the application.
+- **Extraction adapter:** send only relevant message text to Gemini and
+  validate the returned candidate shape before saving it.
+- **SQLite persistence:** settings, scan history/checkpoints, deduplicated
+  fetched messages, and review candidates.
+- **Workbook adapter:** read the user's selected workbook and append or update
+  only approved changes while preserving formatting; write a populated copy.
+
+## Scan and review flow
+
+```mermaid
+flowchart TD
+  Setup["Configure Gmail and initial scan date"]
+  Click["User selects Check inbox"]
+  Window["API reads saved checkpoint<br/>and creates scan run"]
+  Fetch["Fetch Gmail messages<br/>in the scan window"]
+  Persist["Store fetched messages locally<br/>deduplicate by Gmail message ID"]
+  Extract["Extract candidate details<br/>from relevant messages"]
+  Save["Validate and persist candidates"]
+  ScanDone["Mark scan complete<br/>advance checkpoint"]
+  Failed["Mark scan failed/interrupted<br/>keep prior checkpoint"]
+  Review["User reviews and edits candidates"]
+  Decision{"Approve candidate?"}
+  Export["Update a copy of the workbook<br/>track export separately"]
+  ExportDone["Record successful export"]
+  ExportRetry["Show export failure<br/>keep approval retryable"]
+  Dismiss["Dismiss candidate"]
+
+  Setup --> Click --> Window --> Fetch --> Persist --> Extract --> Save --> ScanDone
+  Fetch -. "fetch or extraction failure" .-> Failed
+  Extract -. "partial/incomplete scan" .-> Failed
+  ScanDone --> Review --> Decision
+  Decision -->|"Yes"| Export
+  Decision -->|"No"| Dismiss
+  Export -->|"success"| ExportDone
+  Export -->|"failure"| ExportRetry
+  ExportRetry -->|"retry export"| Export
+```
+
+1. The user configures the initial scan date and Gmail integration.
+2. The user chooses **Check inbox**. The API determines the scan window from
+   the initial date or the last successful checkpoint.
+3. The Gmail adapter fetches messages. Fetched messages are stored locally
+   using Gmail message IDs, so retries do not duplicate them.
+4. The extraction adapter processes relevant messages and persists candidates
+   for review. A failed or partial fetch/extraction run remains visible and
+   does not advance the checkpoint.
+5. Once all required messages and candidates for the scan are durably stored,
+   persistence marks the scan complete and advances its checkpoint. Review is
+   a separate workflow, so pending candidates do not block later scans.
+   Startup recovery marks any abandoned running scan as interrupted before
+   another scan can begin.
+6. The user reviews and edits candidates. Nothing is written to the workbook
+   before approval.
+7. The workbook adapter applies approved additions and clear matches to a
+   populated copy of the user's workbook. Workbook export results are tracked
+   separately from scan completion.
+
+Implementation must make both completion boundaries explicit. A workbook
+export failure must be surfaced as an export failure, keep the approved
+candidate retryable, and must not be reported as a successful workbook update.
+It does not undo a scan that already completed successfully.
+
+## Local data and credentials
+
+Application state belongs in the operating system's per-user application data
+directory. The SQLite schema stores email context and is not encrypted by
+SQLite. Restrictive filesystem permissions help limit access but are not
+encryption. Review encryption-at-rest and retention before treating the app as
+production-ready.
+
+Do not store OAuth refresh tokens or API keys in the application database by
+default. Before implementing credential persistence, decide on an OS-backed
+credential store (for example, Windows Credential Manager, macOS Keychain, or
+the Linux Secret Service) and define reauthentication and revocation behavior.
+No token-storage mechanism has been approved yet.
+
+The user-provided workbook and generated populated copies remain local and are
+excluded from version control. CI builds and tests must use synthetic fixtures,
+never the user's workbook, Gmail data, or secrets.
+
+## Future idea: daily NYC networking digest
+
+The user would eventually like a separate daily email at 6:00 AM containing
+ten curated networking opportunities: early-career professionals, recruiters,
+or relevant job postings in New York City, with a personalized suggested
+message to request a referral or start a conversation. The user plans to
+provide a resume and more detail about skills and qualifications later.
+
+This is a future product idea, not part of the current application scope or an
+approved integration. It is distinct from the on-demand Gmail application
+tracker. No scheduled workflow, LinkedIn integration, scraping, outbound
+LinkedIn message, or email-sending capability is being implemented now.
+
+Before designing that feature, revisit:
+
+- whether 6:00 AM means the user's local timezone and what happens if the
+  computer or app is not running;
+- whether the workflow must remain entirely on the user's device (a hosted
+  scheduler would change the local-only boundary);
+- permitted LinkedIn access methods and applicable platform terms, rather
+  than assuming automated scraping is available;
+- how resume and qualification data are stored and used;
+- how recommendations and suggested messages are reviewed before any action;
+- the email provider, sending permissions, and any external-service or billing
+  changes, which require explicit approval.
+
+Until these decisions are made, treat the digest as a backlog concept only.
+
+## Recommended implementation order
+
+1. Review and approve this component design, especially the local-only
+   boundary, credential storage, and data sent to Gemini.
+2. Complete the user's workbook template and document its columns, statuses,
+   and matching rules.
+3. Finish the storage contract, including separate scan and workbook-export
+   states, and wire SQLite into API startup and a minimal settings/scan-status
+   API. Recover interrupted scans at startup.
+4. Add the user-facing setup and candidate-review flow against local test data.
+5. Implement Gmail read-only OAuth and on-demand, checkpoint-safe fetching.
+6. Add Gemini extraction with minimal payloads, validated output, and a clear
+   user-facing disclosure.
+7. Implement approved workbook export/update, preserving formatting and
+   testing with synthetic workbooks.
+8. Revisit security, privacy, retention, recovery, and packaging before
+   calling the app production-ready.
+9. Consider the daily networking digest separately, only after the user
+   provides their resume/qualifications and makes the open product and
+   integration decisions above.

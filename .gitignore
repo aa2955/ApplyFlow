@@ -17,6 +17,11 @@ token.json
 # Local application data and user workbooks
 /local-data/
 /workbooks/
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+~$*.xls*
 
 # Editor and operating-system files
 .DS_Store

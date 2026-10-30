@@ -1,0 +1,129 @@
+import Database from "better-sqlite3";
+import { chmodSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, posix } from "node:path";
+
+const migrations = [
+  `
+    CREATE TABLE app_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      initial_scan_at TEXT NOT NULL,
+      last_successful_scan_end_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE scan_runs (
+      id TEXT PRIMARY KEY,
+      started_at TEXT NOT NULL,
+      window_start TEXT NOT NULL,
+      window_end TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+      completed_at TEXT,
+      failure_code TEXT,
+      CHECK (window_start <= window_end)
+    );
+
+    CREATE TABLE source_messages (
+      gmail_message_id TEXT PRIMARY KEY,
+      received_at TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      snippet TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
+    CREATE TABLE application_candidates (
+      id TEXT PRIMARY KEY,
+      source_gmail_message_id TEXT NOT NULL
+        REFERENCES source_messages(gmail_message_id),
+      candidate_json TEXT NOT NULL CHECK (json_valid(candidate_json)),
+      review_status TEXT NOT NULL
+        CHECK (review_status IN ('pending', 'approved', 'dismissed')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX application_candidates_review_status_idx
+      ON application_candidates(review_status, created_at);
+  `,
+];
+
+export type ApplyFlowDatabase = Database.Database;
+
+export function getDefaultDatabasePath(
+  platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
+  homeDirectory = homedir(),
+): string {
+  if (platform === "win32") {
+    const localAppData = environment.LOCALAPPDATA;
+    if (!localAppData) {
+      throw new Error("LOCALAPPDATA is required to locate ApplyFlow data.");
+    }
+
+    return join(localAppData, "ApplyFlow", "applyflow.sqlite");
+  }
+
+  if (platform === "darwin") {
+    return posix.join(
+      homeDirectory,
+      "Library",
+      "Application Support",
+      "ApplyFlow",
+      "applyflow.sqlite",
+    );
+  }
+
+  const dataHome =
+    environment.XDG_DATA_HOME || posix.join(homeDirectory, ".local", "share");
+  if (!posix.isAbsolute(dataHome)) {
+    throw new Error("XDG_DATA_HOME must be an absolute path.");
+  }
+
+  return posix.join(dataHome, "applyflow", "applyflow.sqlite");
+}
+
+export function openApplyFlowDatabase(databasePath: string): ApplyFlowDatabase {
+  const databaseDirectory = dirname(databasePath);
+  mkdirSync(databaseDirectory, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    chmodSync(databaseDirectory, 0o700);
+  }
+
+  const database = new Database(databasePath);
+
+  try {
+    if (process.platform !== "win32") {
+      chmodSync(databasePath, 0o600);
+    }
+    database.pragma("foreign_keys = ON");
+    database.pragma("journal_mode = WAL");
+    database.pragma("busy_timeout = 5000");
+    migrate(database);
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+function migrate(database: ApplyFlowDatabase): void {
+  const currentVersion = database.pragma("user_version", {
+    simple: true,
+  }) as number;
+
+  if (currentVersion > migrations.length) {
+    throw new Error(
+      `Database schema version ${currentVersion} is newer than this application supports.`,
+    );
+  }
+
+  for (let index = currentVersion; index < migrations.length; index += 1) {
+    const version = index + 1;
+    database.transaction(() => {
+      database.exec(migrations[index]);
+      database.pragma(`user_version = ${version}`);
+    })();
+  }
+}
