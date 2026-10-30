@@ -2,7 +2,7 @@
 
 ApplyFlow is a local-first personal job application tracker. Its planned workflow is to scan Gmail for application-related messages, let you review extracted details, and update your own Excel workbook.
 
-The repository currently contains the application foundation only. Gmail, Gemini, and workbook workflows are not implemented yet.
+The repository currently contains the application foundation and the first local setup/on-demand scan orchestration slice. Gmail access, Gemini extraction, candidate review, and workbook workflows are not implemented yet.
 
 ## Technology
 
@@ -48,10 +48,10 @@ for retention and repository-setting guidance.
 
 - Never commit OAuth credentials, access tokens, API keys, or personal email content.
 - Keep secrets in ignored local environment/configuration files; commit only non-secret examples such as `.env.example`.
-- The SQLite persistence foundation stores data in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). It is not wired into the running API yet. The database is not encrypted by SQLite itself; startup integration must recover interrupted scans before accepting a new scan.
+- SQLite stores local settings, scan state, fetched-message context, and review candidates in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). The API recovers interrupted scans at startup. The database is not encrypted by SQLite itself.
 - Only send the minimum relevant email text to Gemini after the integration is implemented. Gemini free-tier data handling and quotas must be revisited before production use.
 - Workbook drafts and populated exports are personal data. Store them outside version control.
-- Gmail access is intended to be read-only and scans are intended to be user-initiated. These features are not implemented yet.
+- Gmail access is intended to be read-only and scans are user-initiated. The setup screen and scan orchestration are present, but Gmail is not connected yet; the app will explicitly report that no messages were scanned.
 
 ## Planned workflow
 

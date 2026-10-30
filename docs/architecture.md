@@ -84,6 +84,13 @@ The API should continue binding only to loopback. Gmail, Gemini, and workbook
 libraries should be behind adapters so their provider-specific details do not
 leak into the UI or application workflows.
 
+The current implementation includes local scan-date setup, scan orchestration
+through an injectable paged-message source, checkpoint handling, startup
+recovery, and a basic setup/scan-status UI. The real Gmail source, Gemini
+extraction, candidate-review UI, and workbook adapter are still future slices.
+Until Gmail is configured, the scan endpoint explicitly reports that it did
+not scan any messages.
+
 ### Responsibilities
 
 - **Browser UI:** setup, explicit scan initiation, scan progress/errors,
