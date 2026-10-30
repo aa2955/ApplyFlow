@@ -36,22 +36,22 @@ describe("local persistence", () => {
     const databasePath = join(directory, "nested", "applyflow.sqlite");
     const database = openApplyFlowDatabase(databasePath);
 
-    expect(database.pragma("user_version", { simple: true })).toBe(1);
+    expect(database.pragma("user_version", { simple: true })).toBe(2);
     database.close();
 
     const reopened = openApplyFlowDatabase(databasePath);
-    expect(reopened.pragma("user_version", { simple: true })).toBe(1);
+    expect(reopened.pragma("user_version", { simple: true })).toBe(2);
     reopened.close();
   });
 
   it("rejects a database schema created by a newer application version", () => {
     const databasePath = join(directory, "future.sqlite");
     const database = openApplyFlowDatabase(databasePath);
-    database.pragma("user_version = 2");
+    database.pragma("user_version = 3");
     database.close();
 
     expect(() => openApplyFlowDatabase(databasePath)).toThrow(
-      "Database schema version 2 is newer than this application supports.",
+      "Database schema version 3 is newer than this application supports.",
     );
   });
 
@@ -272,6 +272,58 @@ describe("local persistence", () => {
     expect(() =>
       store.updatePendingCandidate("candidate-1", createCandidate(), windowEnd),
     ).toThrow('No pending candidate exists with id "candidate-1".');
+  });
+
+  it("persists an extraction and candidate atomically and skips duplicate results", () => {
+    const message = createMessage("gmail-extracted");
+    store.storeFetchedMessages([message]);
+    const result = {
+      schemaVersion: 1 as const,
+      applicationRelated: true,
+      candidate: { ...createCandidate(), company: "Example Corp" },
+    };
+
+    expect(
+      store.recordMessageExtraction(
+        message.gmailMessageId,
+        result,
+        "extracted-candidate",
+        runStartedAt,
+      ),
+    ).toBe(true);
+    expect(
+      store.recordMessageExtraction(
+        message.gmailMessageId,
+        result,
+        "duplicate-candidate",
+        windowEnd,
+      ),
+    ).toBe(false);
+    expect(store.hasMessageExtraction(message.gmailMessageId)).toBe(true);
+    expect(store.getPendingCandidates()).toMatchObject([
+      {
+        id: "extracted-candidate",
+        sourceGmailMessageId: message.gmailMessageId,
+        candidate: result.candidate,
+      },
+    ]);
+
+    store.storeFetchedMessages([createMessage("gmail-rollback")]);
+    store.addCandidate(
+      "conflicting-candidate",
+      "gmail-rollback",
+      createCandidate(),
+      runStartedAt,
+    );
+    expect(() =>
+      store.recordMessageExtraction(
+        "gmail-rollback",
+        result,
+        "conflicting-candidate",
+        windowEnd,
+      ),
+    ).toThrow();
+    expect(store.hasMessageExtraction("gmail-rollback")).toBe(false);
   });
 
   it("retains settings and pending candidates after closing and reopening the database", () => {

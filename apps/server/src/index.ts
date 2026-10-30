@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { SystemCredentialStore } from "./auth/credential-store.js";
 import { getGoogleOAuthConfig, GmailOAuthService } from "./auth/gmail-oauth.js";
 import { GmailMessagePageSource } from "./scans/gmail-message-source.js";
+import { GeminiExtractionService } from "./scans/gemini-extractor.js";
 import { openLocalStore } from "./storage/local-store.js";
 
 config({
@@ -21,7 +22,14 @@ const gmailOAuth = oauthConfig
 const messagePageSource = gmailOAuth
   ? new GmailMessagePageSource(() => gmailOAuth.getAccessToken())
   : undefined;
-const app = createApp({ store, gmailOAuth, messagePageSource });
+const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+const extractor = geminiApiKey
+  ? new GeminiExtractionService({
+      apiKey: geminiApiKey,
+      model: process.env.GEMINI_MODEL?.trim() || undefined,
+    })
+  : undefined;
+const app = createApp({ store, gmailOAuth, messagePageSource, extractor });
 const port = Number(process.env.PORT ?? 3001);
 
 try {

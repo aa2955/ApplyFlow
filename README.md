@@ -2,7 +2,7 @@
 
 ApplyFlow is a local-first personal job application tracker. Its planned workflow is to scan Gmail for application-related messages, let you review extracted details, and update your own Excel workbook.
 
-The repository currently contains the local application foundation, Gmail read-only OAuth, and on-demand paginated message retrieval. Gemini extraction, candidate review, and workbook workflows are not implemented yet.
+The repository currently contains the local application foundation, Gmail read-only OAuth, on-demand paginated message retrieval, and Gemini-backed candidate extraction. Candidate review and workbook workflows are still in progress.
 
 ## Technology
 
@@ -50,9 +50,9 @@ for retention and repository-setting guidance.
 - Keep secrets in ignored local environment/configuration files; commit only non-secret examples such as `.env.example`.
 - Gmail refresh credentials are stored in the operating system credential manager, not SQLite or the browser. Linux requires an available Secret Service provider.
 - SQLite stores local settings, scan state, fetched-message context, and review candidates in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). The API recovers interrupted scans at startup. The database is not encrypted by SQLite itself.
-- Only send the minimum relevant email text to Gemini after the integration is implemented. Gemini free-tier data handling and quotas must be revisited before production use.
+- Only likely job-application email text is sent to Gemini after local keyword filtering, bounded to 8,000 characters. Attachments and unrelated messages are not sent. Gemini free-tier data handling and quotas must be revisited before production use.
 - Workbook drafts and populated exports are personal data. Store them outside version control.
-- Gmail access is read-only and user-authorized. Scans are on-demand, fetch message metadata and bounded text bodies within the saved date window, and store fetched messages locally. Relevant email text is not sent to Gemini yet.
+- Gmail access is read-only and user-authorized. Scans are on-demand, fetch message metadata and bounded text bodies within the saved date window, and store fetched messages locally. Likely relevant text is sent to Gemini only after local filtering.
 
 ## Gmail OAuth setup (local)
 
@@ -72,18 +72,28 @@ consent settings, or alter billing.
    read-only permission. The callback uses a temporary loopback port on
    `127.0.0.1`; the refresh credential is saved in your operating system's
    credential manager.
-4. Use **Disconnect Gmail** in ApplyFlow to revoke the grant and remove the
+4. Add your Gemini API key as `GEMINI_API_KEY` in the same ignored
+   `apps/server/.env.local` file (optionally set `GEMINI_MODEL`; it defaults to
+   `gemini-2.5-flash`), then restart ApplyFlow. The key stays on the server and
+   is never sent to the browser. The prototype uses Gemini's free tier; review
+   Google's current terms and quotas before production use.
+5. Use **Disconnect Gmail** in ApplyFlow to revoke the grant and remove the
    locally saved credential. If Google cannot revoke it, ApplyFlow keeps the
    local credential so you can retry.
 
 The client ID and secret are read only by the local API and are never sent to
 the browser. Do not paste credentials or authorization URLs into issues or
-commits. Once connected, **Check inbox** retrieves messages from the initial
-date or saved successful checkpoint through the scan's captured end time.
+commits. Once Gmail and Gemini are configured, **Check inbox** retrieves
+messages from the initial date or saved successful checkpoint through the
+scan's captured end time.
 Results are paginated, filtered to exact window boundaries, and normalized to
 sender, subject, received date, snippet, and up to 20,000 characters of text.
-Failed or incomplete retrieval does not advance the checkpoint. Messages are
-stored locally; Gemini extraction and candidate review are future steps.
+Messages are stored locally before extraction. Likely job-application messages
+are sent to Gemini with sender, subject, received time, and at most 8,000
+characters of text; attachments and nonmatching messages are excluded. Results
+are schema-validated and persisted locally as review candidates. A provider,
+quota, network, or validation failure keeps fetched messages and already
+extracted candidates, but does not advance the checkpoint.
 
 ## Planned workflow
 
