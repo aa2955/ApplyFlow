@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 const migrations = [
   `
@@ -62,7 +62,7 @@ export function getDefaultDatabasePath(
       throw new Error("LOCALAPPDATA is required to locate ApplyFlow data.");
     }
 
-    return join(localAppData, "ApplyFlow", "applyflow.sqlite");
+    return win32.join(localAppData, "ApplyFlow", "applyflow.sqlite");
   }
 
   if (platform === "darwin") {
