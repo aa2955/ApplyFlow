@@ -36,22 +36,22 @@ describe("local persistence", () => {
     const databasePath = join(directory, "nested", "applyflow.sqlite");
     const database = openApplyFlowDatabase(databasePath);
 
-    expect(database.pragma("user_version", { simple: true })).toBe(3);
+    expect(database.pragma("user_version", { simple: true })).toBe(4);
     database.close();
 
     const reopened = openApplyFlowDatabase(databasePath);
-    expect(reopened.pragma("user_version", { simple: true })).toBe(3);
+    expect(reopened.pragma("user_version", { simple: true })).toBe(4);
     reopened.close();
   });
 
   it("rejects a database schema created by a newer application version", () => {
     const databasePath = join(directory, "future.sqlite");
     const database = openApplyFlowDatabase(databasePath);
-    database.pragma("user_version = 4");
+    database.pragma("user_version = 5");
     database.close();
 
     expect(() => openApplyFlowDatabase(databasePath)).toThrow(
-      "Database schema version 4 is newer than this application supports.",
+      "Database schema version 5 is newer than this application supports.",
     );
   });
 
@@ -255,7 +255,16 @@ describe("local persistence", () => {
     );
 
     const editedCandidate = { ...createCandidate(), company: "Example Corp" };
-    store.updatePendingCandidate("candidate-1", editedCandidate, windowEnd);
+    store.updatePendingCandidate(
+      "candidate-1",
+      editedCandidate,
+      {
+        status: "not_evaluated",
+        reason: "New application.",
+        candidates: [],
+      },
+      windowEnd,
+    );
     expect(store.getPendingCandidates()[0]).toMatchObject({
       id: "candidate-1",
       sourceGmailMessageId: "gmail-1",
@@ -272,8 +281,38 @@ describe("local persistence", () => {
     );
     expect(store.getPendingCandidates()).toEqual([]);
     expect(() =>
-      store.updatePendingCandidate("candidate-1", createCandidate(), windowEnd),
+      store.updatePendingCandidate(
+        "candidate-1",
+        createCandidate(),
+        {
+          status: "not_evaluated",
+          reason: "New application.",
+          candidates: [],
+        },
+        windowEnd,
+      ),
     ).toThrow('No pending candidate exists with id "candidate-1".');
+
+    store.storeFetchedMessages([createMessage("gmail-dismissed")]);
+    store.addCandidate(
+      "dismissed-candidate",
+      "gmail-dismissed",
+      createCandidate(),
+      windowEnd,
+    );
+    store.decideCandidate(
+      "dismissed-candidate",
+      "dismissed",
+      "2026-10-29T15:00:00.000Z",
+    );
+    expect(store.getCandidateCounts()).toEqual({
+      pending: 0,
+      approved: 1,
+      dismissed: 1,
+    });
+    expect(store.getApprovedCandidates().map(({ id }) => id)).toEqual([
+      "candidate-1",
+    ]);
   });
 
   it("persists an extraction and candidate atomically and skips duplicate results", () => {
@@ -334,6 +373,38 @@ describe("local persistence", () => {
       ),
     ).toThrow();
     expect(store.hasMessageExtraction("gmail-rollback")).toBe(false);
+  });
+
+  it("does not approve a status update without a proposed application match", () => {
+    const message = createMessage("gmail-unmatched-update");
+    store.storeFetchedMessages([message]);
+    store.recordMessageExtraction(
+      message.gmailMessageId,
+      {
+        schemaVersion: 2,
+        kind: "status_update",
+        candidate: { ...createCandidate(), status: "Interview" },
+      },
+      {
+        status: "no_match",
+        reason: "No approved application was similar enough.",
+        candidates: [],
+      },
+      "unmatched-status-update",
+      runStartedAt,
+    );
+
+    expect(() =>
+      store.decideCandidate("unmatched-status-update", "approved", windowEnd),
+    ).toThrow(
+      "A status update must match an approved application before it can be approved.",
+    );
+    expect(store.getPendingCandidates()).toMatchObject([
+      {
+        id: "unmatched-status-update",
+        reviewStatus: "pending",
+      },
+    ]);
   });
 
   it("retains settings and pending candidates after closing and reopening the database", () => {

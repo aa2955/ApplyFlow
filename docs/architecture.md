@@ -91,9 +91,12 @@ first successful scan, Gmail read-only OAuth, scan orchestration through an
 injectable paged-message source, Gmail API pagination and message normalization,
 privacy-filtered Gemini extraction with validated versioned results,
 conservative status-update matching, local candidate persistence, checkpoint
-handling, startup recovery, and a basic setup/scan-status UI. Candidate-review
-UI and workbook adapter are still future slices. Gmail message retrieval is
-enabled only after a user-authorized OAuth connection.
+handling, startup recovery, and a candidate-review UI. The UI shows source
+email context and match evidence, supports editing, and records explicit
+approval or dismissal decisions. Ambiguous status updates require choosing an
+approved application; unmatched updates cannot be approved. Workbook import,
+export, and writes remain future work. Gmail message retrieval is enabled only
+after a user-authorized OAuth connection.
 
 ### Responsibilities
 
@@ -230,11 +233,10 @@ Until these decisions are made, treat the digest as a backlog concept only.
 
 1. Complete the user's workbook template and document its columns, statuses,
    and matching rules.
-2. Add the candidate-review UI and conservative clear-match handling.
-3. Implement approved workbook export/update, preserving formatting and
+2. Implement approved workbook export/update, preserving formatting and
    testing with synthetic workbooks.
-4. Revisit security, privacy, retention, recovery, and packaging before
+3. Revisit security, privacy, retention, recovery, and packaging before
    calling the app production-ready.
-5. Consider the daily networking digest separately, only after the user
+4. Consider the daily networking digest separately, only after the user
    provides their resume/qualifications and makes the open product and
    integration decisions above.

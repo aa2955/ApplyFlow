@@ -100,6 +100,8 @@ function scoreApplication(
   const score = companySimilarity * 0.6 + roleSimilarity * 0.4;
   return {
     candidateId: known.id,
+    company: known.candidate.company,
+    role: known.candidate.role,
     companySimilarity,
     roleSimilarity,
     score,

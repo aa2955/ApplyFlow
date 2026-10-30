@@ -177,6 +177,23 @@ input:disabled {
   color: #506157;
 }
 
+input:not([type="checkbox"]),
+select,
+textarea {
+  min-width: 0;
+  min-height: 2.8rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #cbd9ce;
+  border-radius: 0.65rem;
+  background: #fff;
+  color: #17231e;
+  font: inherit;
+}
+
+textarea {
+  resize: vertical;
+}
+
 button {
   min-height: 2.8rem;
   padding: 0.65rem 1rem;
@@ -204,7 +221,10 @@ button:active:not(:disabled) {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
   outline: 3px solid rgb(40 102 77 / 25%);
   outline-offset: 2px;
 }
@@ -359,6 +379,215 @@ button:disabled {
   text-align: center;
 }
 
+.review-card {
+  margin-top: 1.25rem;
+  padding: clamp(1.5rem, 4vw, 2.25rem);
+  border: 1px solid var(--color-border);
+  border-radius: 1.25rem;
+  background: #fff;
+  box-shadow: 0 1.25rem 3rem rgb(28 56 40 / 4%);
+}
+
+.review-count {
+  flex-shrink: 0;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #cbe3d1;
+  border-radius: 999px;
+  background: #f0f8f1;
+  color: #2f6340;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.review-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-top: 1rem;
+  color: var(--color-muted);
+  font-size: 0.82rem;
+}
+
+.empty-review {
+  margin-top: 1.25rem;
+  padding: 1rem;
+  border: 1px dashed #cbd9ce;
+  border-radius: 0.75rem;
+  background: #fafcf9;
+}
+
+.candidate-list {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.candidate-card {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid #dce7de;
+  border-radius: 1rem;
+  background: #fcfdfc;
+}
+
+.candidate-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.candidate-heading h3 {
+  margin: 0.6rem 0 0;
+  font-size: 1.08rem;
+  letter-spacing: -0.02em;
+}
+
+.proposal-badge,
+.match-badge {
+  display: inline-flex;
+  padding: 0.35rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.proposal-new_application {
+  background: #edf4ee;
+  color: #355a43;
+}
+
+.proposal-status_update {
+  background: #f2effa;
+  color: #594c7e;
+}
+
+.match-badge {
+  flex-shrink: 0;
+  background: #f3f4f3;
+  color: #526057;
+}
+
+.match-matched {
+  background: #f0f8f1;
+  color: #2f6340;
+}
+
+.match-ambiguous,
+.match-no_match {
+  background: #fbf8eb;
+  color: #776329;
+}
+
+.source-context {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border-left: 3px solid #cbd9ce;
+  border-radius: 0 0.65rem 0.65rem 0;
+  background: #f6f8f6;
+  color: var(--color-muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.source-context strong {
+  color: #33493a;
+  font-size: 0.88rem;
+}
+
+.source-context p {
+  margin: 0.25rem 0 0;
+}
+
+.source-context summary {
+  width: fit-content;
+  color: var(--color-accent);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.source-context .source-body {
+  max-height: 18rem;
+  margin-top: 0.7rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.match-explanation {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid #e7e2cf;
+  border-radius: 0.75rem;
+  background: #fdfbf4;
+  color: #645938;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.match-explanation p {
+  margin: 0;
+}
+
+.match-explanation ul {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.65rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.match-choice {
+  max-width: 32rem;
+  margin-top: 1rem;
+}
+
+.match-choice select {
+  width: 100%;
+}
+
+.candidate-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-top: 1.15rem;
+}
+
+.candidate-field {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.candidate-field label {
+  margin: 0;
+  color: #40564a;
+  font-size: 0.8rem;
+}
+
+.candidate-field input,
+.candidate-field select,
+.candidate-field textarea {
+  width: 100%;
+}
+
+.candidate-notes {
+  grid-column: 1 / -1;
+}
+
+.candidate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+  border-top: 1px solid #edf1ed;
+}
+
 @media (max-width: 520px) {
   .app-shell {
     width: min(100% - 1.5rem, 760px);
@@ -379,5 +608,18 @@ button:disabled {
 
   .scan-heading .primary-button {
     flex-shrink: 0;
+  }
+
+  .candidate-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .candidate-notes {
+    grid-column: auto;
+  }
+
+  .candidate-heading {
+    flex-direction: column;
+    gap: 0.6rem;
   }
 }
