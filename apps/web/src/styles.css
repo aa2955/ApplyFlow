@@ -234,6 +234,68 @@ button:disabled {
   font-weight: 600;
 }
 
+.connection-badge {
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: #53645a;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.connection-connected {
+  border-color: #cbe3d1;
+  background: #f0f8f1;
+  color: #2f6340;
+}
+
+.connection-authorizing {
+  border-color: #e6dfc5;
+  background: #fbf8eb;
+  color: #776329;
+}
+
+.connection-error {
+  border-color: #f0d0c8;
+  background: #fff7f4;
+  color: #8e3f2d;
+}
+
+.connection-details {
+  margin-top: 0.9rem;
+}
+
+.connection-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+}
+
+.email-field {
+  flex: 1 1 17rem;
+}
+
+.email-field input {
+  width: 100%;
+  min-height: 2.8rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #cbd9ce;
+  border-radius: 0.65rem;
+  color: #17231e;
+  font: inherit;
+}
+
+.authorization-link {
+  display: inline-block;
+  margin-top: 0.9rem;
+  color: var(--color-accent);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
 .divider {
   height: 1px;
   margin: 1.75rem 0;

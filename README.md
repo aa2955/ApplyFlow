@@ -2,7 +2,7 @@
 
 ApplyFlow is a local-first personal job application tracker. Its planned workflow is to scan Gmail for application-related messages, let you review extracted details, and update your own Excel workbook.
 
-The repository currently contains the application foundation and the first local setup/on-demand scan orchestration slice. Gmail access, Gemini extraction, candidate review, and workbook workflows are not implemented yet.
+The repository currently contains the local application foundation, on-demand scan orchestration, and Gmail read-only OAuth connection flow. Gmail message retrieval, Gemini extraction, candidate review, and workbook workflows are not implemented yet.
 
 ## Technology
 
@@ -48,14 +48,42 @@ for retention and repository-setting guidance.
 
 - Never commit OAuth credentials, access tokens, API keys, or personal email content.
 - Keep secrets in ignored local environment/configuration files; commit only non-secret examples such as `.env.example`.
+- Gmail refresh credentials are stored in the operating system credential manager, not SQLite or the browser. Linux requires an available Secret Service provider.
 - SQLite stores local settings, scan state, fetched-message context, and review candidates in the operating system's application-data directory (on Windows, `%LOCALAPPDATA%\ApplyFlow\applyflow.sqlite`). The API recovers interrupted scans at startup. The database is not encrypted by SQLite itself.
 - Only send the minimum relevant email text to Gemini after the integration is implemented. Gemini free-tier data handling and quotas must be revisited before production use.
 - Workbook drafts and populated exports are personal data. Store them outside version control.
-- Gmail access is intended to be read-only and scans are user-initiated. The setup screen and scan orchestration are present, but Gmail is not connected yet; the app will explicitly report that no messages were scanned.
+- Gmail access is read-only and user-authorized. The app does not scan automatically. Gmail message retrieval is not implemented yet, so the scan control stays disabled and no emails are scanned.
+
+## Gmail OAuth setup (local)
+
+Gmail OAuth is optional and requires credentials from your own Google Cloud
+project. ApplyFlow does not create Google Cloud resources, enable APIs, change
+consent settings, or alter billing.
+
+1. In your Google Cloud project, enable the Gmail API, configure the OAuth
+   consent screen for your account, and create an OAuth client ID for a
+   **Desktop app**. Add your account as a test user if Google requires it.
+2. Copy `apps/server/.env.example` to `apps/server/.env.local` and add your
+   OAuth client ID and client secret. The local env file is ignored by Git.
+3. Restart ApplyFlow, enter the Gmail address you want Google to suggest, and
+   select **Connect Gmail**. The address is sent only to the local API as
+   Google's `login_hint`; it is not saved, and Google may still let you choose
+   another account. Open the authorization link and grant the requested Gmail
+   read-only permission. The callback uses a temporary loopback port on
+   `127.0.0.1`; the refresh credential is saved in your operating system's
+   credential manager.
+4. Use **Disconnect Gmail** in ApplyFlow to revoke the grant and remove the
+   locally saved credential. If Google cannot revoke it, ApplyFlow keeps the
+   local credential so you can retry.
+
+The client ID and secret are read only by the local API and are never sent to
+the browser. Do not paste credentials or authorization URLs into issues or
+commits. A successful connection does not yet enable message scanning; Gmail
+message retrieval is a separate implementation step.
 
 ## Planned workflow
 
-The first scan will start at a date chosen during setup. Subsequent on-demand scans will continue from a saved checkpoint. Extracted candidates will be reviewed before writing; later messages will update an existing company/role only when the match is clear. Message IDs will be used for deduplication, and failed or incomplete scans must not advance the checkpoint.
+The first scan will start at a date chosen during setup. That date can be edited until the first successful scan; afterward it is locked, and subsequent on-demand scans continue from the saved checkpoint. Extracted candidates will be reviewed before writing; later messages will update an existing company/role only when the match is clear. Message IDs will be used for deduplication, and failed or incomplete scans must not advance the checkpoint.
 
 The workbook will be supplied by the user. ApplyFlow should preserve its layout and formatting when adding approved applications or updating clear matches; this repository does not include a starter workbook.
 

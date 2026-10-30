@@ -10,6 +10,17 @@ export interface ScanSettings {
   updatedAt: string;
 }
 
+export class InitialScanDateEditError extends Error {
+  constructor(readonly reason: "successful_scan" | "scan_running") {
+    super(
+      reason === "successful_scan"
+        ? "The initial scan date is locked after the first successful scan."
+        : "The initial scan date cannot be changed while a scan is in progress.",
+    );
+    this.name = "InitialScanDateEditError";
+  }
+}
+
 export interface ScanRun {
   id: string;
   startedAt: string;
@@ -119,6 +130,39 @@ export class LocalStore {
          VALUES (1, ?, NULL, ?)`,
       )
       .run(initialScanAt, updatedAt);
+  }
+
+  updateInitialScanAt(initialScanAt: string, updatedAt: string): void {
+    validateTimestamp(initialScanAt, "initialScanAt");
+    validateTimestamp(updatedAt, "updatedAt");
+
+    this.database.transaction(() => {
+      const settings = this.getSettings();
+      if (!settings) {
+        throw new Error("Initialize scan settings before editing the date.");
+      }
+      if (settings.lastSuccessfulScanEndAt !== null) {
+        throw new InitialScanDateEditError("successful_scan");
+      }
+
+      const activeScan = this.database
+        .prepare("SELECT id FROM scan_runs WHERE status = 'running' LIMIT 1")
+        .get();
+      if (activeScan) {
+        throw new InitialScanDateEditError("scan_running");
+      }
+
+      const result = this.database
+        .prepare(
+          `UPDATE app_settings
+           SET initial_scan_at = ?, updated_at = ?
+           WHERE id = 1 AND last_successful_scan_end_at IS NULL`,
+        )
+        .run(initialScanAt, updatedAt);
+      if (result.changes !== 1) {
+        throw new InitialScanDateEditError("successful_scan");
+      }
+    })();
   }
 
   beginScan(scan: ScanRun): void {

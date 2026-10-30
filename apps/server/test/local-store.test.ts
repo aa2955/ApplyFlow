@@ -7,6 +7,7 @@ import {
   openApplyFlowDatabase,
 } from "../src/storage/database.js";
 import {
+  InitialScanDateEditError,
   openLocalStore,
   type ApplicationCandidate,
   type LocalStore,
@@ -85,6 +86,58 @@ describe("local persistence", () => {
     expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
 
     store.completeScan("successful-scan", "2026-10-29T13:01:00.000Z");
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBe(windowEnd);
+  });
+
+  it("allows editing the initial scan date before the first successful scan", () => {
+    const updatedAt = "2026-10-10T12:00:00.000Z";
+    const newInitialAt = "2026-09-15T00:00:00.000Z";
+    store.initializeSettings(initialAt, runStartedAt);
+
+    store.updateInitialScanAt(newInitialAt, updatedAt);
+
+    expect(store.getSettings()).toEqual({
+      initialScanAt: newInitialAt,
+      lastSuccessfulScanEndAt: null,
+      updatedAt,
+    });
+  });
+
+  it("prevents editing the date while a scan is running", () => {
+    store.initializeSettings(initialAt, runStartedAt);
+    store.beginScan({
+      id: "running-scan",
+      startedAt: runStartedAt,
+      windowStart: initialAt,
+      windowEnd,
+    });
+
+    expect(() =>
+      store.updateInitialScanAt(
+        "2026-09-15T00:00:00.000Z",
+        "2026-10-29T12:30:00.000Z",
+      ),
+    ).toThrow(InitialScanDateEditError);
+    expect(store.getSettings()?.initialScanAt).toBe(initialAt);
+  });
+
+  it("locks the initial scan date after the first successful scan", () => {
+    store.initializeSettings(initialAt, runStartedAt);
+    store.beginScan({
+      id: "successful-scan",
+      startedAt: runStartedAt,
+      windowStart: initialAt,
+      windowEnd,
+    });
+    store.completeScan("successful-scan", "2026-10-29T13:01:00.000Z");
+
+    expect(() =>
+      store.updateInitialScanAt(
+        "2026-09-15T00:00:00.000Z",
+        "2026-10-29T14:00:00.000Z",
+      ),
+    ).toThrow(InitialScanDateEditError);
+    expect(store.getSettings()?.initialScanAt).toBe(initialAt);
     expect(store.getSettings()?.lastSuccessfulScanEndAt).toBe(windowEnd);
   });
 

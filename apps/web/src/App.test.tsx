@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("shows setup and an explicit not-configured message when checking inbox", async () => {
+  it("shows setup and keeps inbox scanning disabled until Gmail retrieval is ready", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -29,19 +29,27 @@ describe("App", () => {
               },
             });
           }
+          if (init?.method === "PUT") {
+            const updatedInitialDate = new Date(2026, 8, 15).toISOString();
+            return Response.json({
+              settings: {
+                initialScanAt: updatedInitialDate,
+                lastSuccessfulScanEndAt: null,
+                updatedAt: "2026-10-29T12:30:00.000Z",
+              },
+            });
+          }
           return Response.json({ settings: null });
         }
         if (url === "/api/scans/latest") {
           return Response.json({ scan: null });
         }
-        if (url === "/api/scans") {
-          return Response.json(
-            {
-              error:
-                "Gmail scanning is not configured yet. Your local settings are safe; no messages were scanned.",
-            },
-            { status: 503 },
-          );
+        if (url === "/api/gmail/status") {
+          return Response.json({
+            available: false,
+            scanAvailable: false,
+            status: "unconfigured",
+          });
         }
         throw new Error(`Unexpected request: ${url}`);
       }),
@@ -67,15 +75,34 @@ describe("App", () => {
       ),
     ).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Check inbox" }));
+    expect(screen.getByLabelText("First scan date")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit date" }));
+    expect(screen.getByLabelText("First scan date")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("First scan date"), {
+      target: { value: "2026-09-15" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save date" }));
+    expect(
+      await screen.findByText(
+        "Your initial scan date was updated on this computer.",
+      ),
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/settings",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({
+          initialScanAt: new Date(2026, 8, 15).toISOString(),
+        }),
+      }),
+    );
 
     expect(
-      await screen.findByText(/Gmail scanning is not configured yet/),
-    ).toHaveAttribute("role", "alert");
-    expect(fetch).toHaveBeenCalledWith(
-      "/api/scans",
-      expect.objectContaining({ method: "POST" }),
-    );
+      await screen.findByRole("button", { name: "Check inbox" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(/connect gmail to enable scanning/i),
+    ).toBeInTheDocument();
   });
 
   it("restores saved setup and the latest scan on load", async () => {
@@ -104,17 +131,79 @@ describe("App", () => {
             },
           });
         }
+        if (String(input) === "/api/gmail/status") {
+          return Response.json({
+            available: false,
+            scanAvailable: false,
+            status: "unconfigured",
+          });
+        }
         throw new Error(`Unexpected request: ${String(input)}`);
       }),
     );
 
     render(<App />);
 
-    expect(await screen.findByText(/Start date saved:/)).toBeInTheDocument();
+    expect(await screen.findByText(/Start date locked:/)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText(/Last scan/)).toBeInTheDocument();
     });
     expect(screen.getByText(/Completed/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Check inbox" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Edit date" })).toBeNull();
+    expect(screen.getByLabelText("First scan date")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check inbox" })).toBeDisabled();
+  });
+
+  it("passes the email as a sign-in hint and displays the Google authorization link", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/settings") {
+          return Response.json({ settings: null });
+        }
+        if (url === "/api/scans/latest") {
+          return Response.json({ scan: null });
+        }
+        if (url === "/api/gmail/status") {
+          return Response.json({
+            available: true,
+            scanAvailable: false,
+            status: "disconnected",
+          });
+        }
+        if (url === "/api/gmail/oauth/start" && init?.method === "POST") {
+          return Response.json({
+            authorizationUrl: "https://accounts.google.test/authorize",
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Gmail address"), {
+      target: { value: "job-search@example.com" },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect Gmail" }),
+    );
+
+    const authorizationLink = await screen.findByRole("link", {
+      name: "Continue to Google authorization",
+    });
+    expect(authorizationLink).toHaveAttribute(
+      "href",
+      "https://accounts.google.test/authorize",
+    );
+    expect(authorizationLink).toHaveAttribute("target", "_blank");
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/gmail/oauth/start",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ email: "job-search@example.com" }),
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Check inbox" })).toBeDisabled();
   });
 });
