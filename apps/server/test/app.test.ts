@@ -116,8 +116,8 @@ describe("API", () => {
             );
           }
           return {
-            schemaVersion: 1,
-            applicationRelated: true,
+            schemaVersion: 2,
+            kind: "status_update",
             candidate: {
               company: "Example Corp",
               role: "Engineer",
@@ -153,6 +153,86 @@ describe("API", () => {
     expect(store.getSettings()?.lastSuccessfulScanEndAt).toBe(
       retryResponse.json().result.scan.windowEnd,
     );
+  });
+
+  it("saves status updates with a conservative match to an approved application", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    store.storeFetchedMessages([message]);
+    store.addCandidate(
+      "approved-application",
+      message.gmailMessageId,
+      {
+        company: "Example Corp",
+        role: "Software Engineer",
+        location: null,
+        jobUrl: null,
+        dateApplied: null,
+        status: "Applied",
+        lastUpdated: null,
+        nextStep: null,
+        contact: null,
+        notes: null,
+      },
+      message.receivedAt,
+    );
+    store.decideCandidate(
+      "approved-application",
+      "approved",
+      message.receivedAt,
+    );
+
+    const updateMessage = {
+      ...message,
+      gmailMessageId: "gmail-status-update",
+      subject: "Interview invitation",
+      snippet: "Your interview is scheduled.",
+      bodyText: "We would like to schedule your interview.",
+    };
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [updateMessage];
+        },
+      },
+      extractor: {
+        async extract() {
+          return {
+            schemaVersion: 2,
+            kind: "status_update",
+            candidate: {
+              company: "Example Inc",
+              role: "Software Engineer",
+              location: null,
+              jobUrl: null,
+              dateApplied: null,
+              status: "Interview",
+              lastUpdated: null,
+              nextStep: null,
+              contact: null,
+              notes: null,
+            },
+          };
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(200);
+    expect(store.getPendingCandidates()).toMatchObject([
+      {
+        sourceGmailMessageId: updateMessage.gmailMessageId,
+        proposalType: "status_update",
+        matchResult: {
+          status: "matched",
+          candidates: [{ candidateId: "approved-application", score: 1 }],
+        },
+      },
+    ]);
+    expect(store.getApprovedApplications()[0].candidate.status).toBe("Applied");
   });
 
   afterEach(async () => {

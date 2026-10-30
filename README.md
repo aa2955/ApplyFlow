@@ -91,9 +91,12 @@ sender, subject, received date, snippet, and up to 20,000 characters of text.
 Messages are stored locally before extraction. Likely job-application messages
 are sent to Gemini with sender, subject, received time, and at most 8,000
 characters of text; attachments and nonmatching messages are excluded. Results
-are schema-validated and persisted locally as review candidates. A provider,
-quota, network, or validation failure keeps fetched messages and already
-extracted candidates, but does not advance the checkpoint.
+are schema-validated and persisted locally as review candidates. Later
+interview/status emails become separate update proposals; matching is limited
+to approved candidates and uses company and role similarity with a documented
+threshold. Ambiguous or weak matches are surfaced for review, never applied
+silently. A provider, quota, network, or validation failure keeps fetched
+messages and already extracted candidates, but does not advance the checkpoint.
 
 ## Planned workflow
 

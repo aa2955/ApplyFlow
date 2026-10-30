@@ -16,8 +16,8 @@ const sourceMessage: SourceMessage = {
 };
 
 const extractionResult = {
-  schemaVersion: 1,
-  applicationRelated: true,
+  schemaVersion: 2,
+  kind: "new_application",
   candidate: {
     company: "Example Corp",
     role: "Engineer",
@@ -105,7 +105,22 @@ describe("Gemini extraction", () => {
       fetcher: async () =>
         Response.json({
           candidates: [
-            { content: { parts: [{ text: '{"unexpected":true}' }] } },
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      ...extractionResult,
+                      kind: "status_update",
+                      candidate: {
+                        ...extractionResult.candidate,
+                        status: "Maybe",
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
           ],
         }),
     });
@@ -114,6 +129,38 @@ describe("Gemini extraction", () => {
       name: "GeminiExtractionError",
       code: "gemini_invalid_response",
     });
+  });
+
+  it("accepts a status-update event with unknown candidate fields left empty", async () => {
+    const statusUpdate = {
+      schemaVersion: 2,
+      kind: "status_update",
+      candidate: {
+        company: "Example Corp",
+        role: "Engineer",
+        location: null,
+        jobUrl: null,
+        dateApplied: null,
+        status: "Interview",
+        lastUpdated: null,
+        nextStep: null,
+        contact: null,
+        notes: null,
+      },
+    };
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify(statusUpdate) }] } },
+          ],
+        }),
+    });
+
+    await expect(extractor.extract(sourceMessage)).resolves.toEqual(
+      statusUpdate,
+    );
   });
 
   it("rejects a provider response that exceeds the response size limit", async () => {

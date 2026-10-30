@@ -75,14 +75,31 @@ export interface StoredCandidate {
   id: string;
   sourceGmailMessageId: string;
   candidate: ApplicationCandidate;
+  proposalType: CandidateProposalType;
+  matchResult: CandidateMatchResult;
   reviewStatus: CandidateReviewStatus;
   createdAt: string;
   updatedAt: string;
 }
 
+export type CandidateProposalType = "new_application" | "status_update";
+
+export interface CandidateMatch {
+  candidateId: string;
+  companySimilarity: number;
+  roleSimilarity: number;
+  score: number;
+}
+
+export interface CandidateMatchResult {
+  status: "not_evaluated" | "no_match" | "matched" | "ambiguous";
+  reason: string;
+  candidates: CandidateMatch[];
+}
+
 export interface ExtractionResult {
-  schemaVersion: 1;
-  applicationRelated: boolean;
+  schemaVersion: 2;
+  kind: CandidateProposalType | "unrelated";
   candidate: ApplicationCandidate | null;
 }
 
@@ -357,6 +374,8 @@ export class LocalStore {
         `SELECT id,
                 source_gmail_message_id AS sourceGmailMessageId,
                 candidate_json AS candidateJson,
+                proposal_type AS proposalType,
+                match_result_json AS matchResultJson,
                 review_status AS reviewStatus,
                 created_at AS createdAt,
                 updated_at AS updatedAt
@@ -365,12 +384,45 @@ export class LocalStore {
          ORDER BY created_at, id`,
       )
       .all() as Array<
-      Omit<StoredCandidate, "candidate"> & { candidateJson: string }
+      Omit<StoredCandidate, "candidate" | "matchResult"> & {
+        candidateJson: string;
+        matchResultJson: string;
+      }
     >;
 
-    return rows.map(({ candidateJson, ...row }) => ({
+    return rows.map(({ candidateJson, matchResultJson, ...row }) => ({
       ...row,
       candidate: parseCandidate(candidateJson),
+      matchResult: parseMatchResult(matchResultJson),
+    }));
+  }
+
+  getApprovedApplications(): StoredCandidate[] {
+    const rows = this.database
+      .prepare(
+        `SELECT id,
+                source_gmail_message_id AS sourceGmailMessageId,
+                candidate_json AS candidateJson,
+                proposal_type AS proposalType,
+                match_result_json AS matchResultJson,
+                review_status AS reviewStatus,
+                created_at AS createdAt,
+                updated_at AS updatedAt
+         FROM application_candidates
+         WHERE review_status = 'approved'
+         ORDER BY created_at, id`,
+      )
+      .all() as Array<
+      Omit<StoredCandidate, "candidate" | "matchResult"> & {
+        candidateJson: string;
+        matchResultJson: string;
+      }
+    >;
+
+    return rows.map(({ candidateJson, matchResultJson, ...row }) => ({
+      ...row,
+      candidate: parseCandidate(candidateJson),
+      matchResult: parseMatchResult(matchResultJson),
     }));
   }
 
@@ -387,21 +439,24 @@ export class LocalStore {
   recordMessageExtraction(
     gmailMessageId: string,
     result: ExtractionResult,
+    matchResult: CandidateMatchResult,
     candidateId: string,
     extractedAt: string,
   ): boolean {
     validateTimestamp(extractedAt, "extractedAt");
     const candidateJson =
-      result.applicationRelated && result.candidate
+      result.kind !== "unrelated" && result.candidate
         ? serializeCandidate(result.candidate)
         : null;
     if (
-      result.schemaVersion !== 1 ||
-      typeof result.applicationRelated !== "boolean" ||
-      (result.applicationRelated && !result.candidate) ||
-      (!result.applicationRelated && result.candidate)
+      result.schemaVersion !== 2 ||
+      !["new_application", "status_update", "unrelated"].includes(
+        result.kind,
+      ) ||
+      (result.kind !== "unrelated" && !result.candidate) ||
+      (result.kind === "unrelated" && result.candidate)
     ) {
-      throw new Error("Extraction result does not match schema version 1.");
+      throw new Error("Extraction result does not match schema version 2.");
     }
 
     return this.database.transaction(() => {
@@ -413,26 +468,28 @@ export class LocalStore {
         .prepare(
           `INSERT INTO message_extractions
              (source_gmail_message_id, schema_version, application_related, candidate_json, extracted_at)
-           VALUES (?, 1, ?, ?, ?)`,
+           VALUES (?, 2, ?, ?, ?)`,
         )
         .run(
           gmailMessageId,
-          result.applicationRelated ? 1 : 0,
+          result.kind === "unrelated" ? 0 : 1,
           candidateJson,
           extractedAt,
         );
 
-      if (result.applicationRelated && result.candidate) {
+      if (result.kind !== "unrelated" && result.candidate) {
         this.database
           .prepare(
             `INSERT INTO application_candidates
-               (id, source_gmail_message_id, candidate_json, review_status, created_at, updated_at)
-             VALUES (?, ?, ?, 'pending', ?, ?)`,
+               (id, source_gmail_message_id, candidate_json, proposal_type, match_result_json, review_status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
           )
           .run(
             candidateId,
             gmailMessageId,
             candidateJson,
+            result.kind,
+            JSON.stringify(matchResult),
             extractedAt,
             extractedAt,
           );
@@ -521,6 +578,33 @@ const applicationStatuses: readonly ApplicationStatus[] = [
   "Withdrawn",
   "On Hold",
 ];
+
+function parseMatchResult(value: string): CandidateMatchResult {
+  let result: unknown;
+  try {
+    result = JSON.parse(value);
+  } catch {
+    throw new Error("Stored candidate match data is not valid JSON.");
+  }
+  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+    throw new Error("Stored candidate match data is not an object.");
+  }
+  const record = result as Record<string, unknown>;
+  if (
+    !["not_evaluated", "no_match", "matched", "ambiguous"].includes(
+      String(record.status),
+    ) ||
+    typeof record.reason !== "string" ||
+    !Array.isArray(record.candidates)
+  ) {
+    throw new Error("Stored candidate match data is invalid.");
+  }
+  return {
+    status: record.status as CandidateMatchResult["status"],
+    reason: record.reason,
+    candidates: record.candidates as CandidateMatchResult["candidates"],
+  };
+}
 
 function serializeCandidate(candidate: unknown): string {
   if (
