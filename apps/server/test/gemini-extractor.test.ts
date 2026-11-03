@@ -158,8 +158,8 @@ describe("Gemini extraction", () => {
   });
 
   it("rejects malformed or unsupported extraction output", async () => {
-    const fetcher = vi.fn<typeof fetch>(async () =>
-      Response.json({
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      return Response.json({
         candidates: [
           {
             content: {
@@ -178,8 +178,8 @@ describe("Gemini extraction", () => {
             },
           },
         ],
-      }),
-    );
+      });
+    });
     const extractor = new GeminiExtractionService({
       apiKey: "test-key",
       fetcher,
