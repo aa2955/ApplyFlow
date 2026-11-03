@@ -111,8 +111,7 @@ export class GeminiExtractionService implements MessageExtractor {
   private async extractOnce(
     message: SourceMessage,
     onResponse:
-      | ((response: { text: string; truncated: boolean }) => void)
-      | undefined,
+      ((response: { text: string; truncated: boolean }) => void) | undefined,
     retry: boolean,
   ): Promise<ExtractionResult | null> {
     const body = message.bodyText.slice(0, MAX_EMAIL_TEXT_LENGTH);

@@ -139,9 +139,9 @@ describe("Gemini extraction", () => {
       },
     });
 
-    await expect(
-      extractor.extract(sourceMessage, onResponse),
-    ).resolves.toEqual(extractionResult);
+    await expect(extractor.extract(sourceMessage, onResponse)).resolves.toEqual(
+      extractionResult,
+    );
     expect(requestCount).toBe(2);
     expect(retryInstruction).toContain("return valid JSON only");
     expect(onResponse).toHaveBeenCalledTimes(2);
