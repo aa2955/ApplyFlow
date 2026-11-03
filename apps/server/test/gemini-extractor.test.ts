@@ -178,6 +178,28 @@ describe("Gemini extraction", () => {
     });
   });
 
+  it("reports the JSON parser failure when both attempts are malformed", async () => {
+    const onResponse = vi.fn();
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          candidates: [
+            { content: { parts: [{ text: '{"schemaVersion":2,' }] } },
+          ],
+        }),
+    });
+
+    await expect(
+      extractor.extract(sourceMessage, onResponse),
+    ).rejects.toMatchObject({
+      code: "gemini_invalid_response",
+      message: expect.stringContaining("JSON syntax error:"),
+      responsePreview: '{"schemaVersion":2,',
+    });
+    expect(onResponse).toHaveBeenCalledTimes(2);
+  });
+
   it("reports blocked responses with no text parts", async () => {
     const onResponse = vi.fn();
     const extractor = new GeminiExtractionService({

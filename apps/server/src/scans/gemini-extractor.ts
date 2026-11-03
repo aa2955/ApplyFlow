@@ -229,7 +229,7 @@ export class GeminiExtractionService implements MessageExtractor {
     } catch (error) {
       throw new GeminiExtractionError(
         "gemini_invalid_response",
-        "Gemini returned malformed extraction data. The scan checkpoint was not advanced.",
+        `Gemini returned malformed extraction data (JSON syntax error: ${error instanceof Error ? error.message : "unknown parsing error"}). The scan checkpoint was not advanced.`,
         { cause: error },
         makeResponsePreview(text),
       );
