@@ -26,6 +26,18 @@ interface GmailStatus {
 
 interface ApiError {
   error?: string;
+  geminiOutputs?: GeminiOutput[];
+  omittedGeminiOutputCount?: number;
+  responsePreview?: string;
+  responsePreviewTruncated?: boolean;
+}
+
+interface GeminiOutput {
+  gmailMessageId: string;
+  subject: string;
+  receivedAt: string;
+  text: string;
+  truncated: boolean;
 }
 
 type ApplicationStatus =
@@ -126,6 +138,8 @@ export default function App() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [geminiOutputs, setGeminiOutputs] = useState<GeminiOutput[]>([]);
+  const [omittedGeminiOutputCount, setOmittedGeminiOutputCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const successfulCheckpoint =
     settings?.lastSuccessfulScanEndAt ??
@@ -307,6 +321,8 @@ export default function App() {
 
   async function checkInbox() {
     setError(null);
+    setGeminiOutputs([]);
+    setOmittedGeminiOutputCount(0);
     setNotice(null);
     setIsScanning(true);
 
@@ -318,16 +334,28 @@ export default function App() {
               pagesStored: number;
               messagesStored: number;
               scan: ScanRun;
+              geminiOutputs: GeminiOutput[];
+              omittedGeminiOutputCount: number;
             };
           }
         | ApiError;
       if (!response.ok || !("result" in body)) {
+        setGeminiOutputs(
+          "geminiOutputs" in body ? (body.geminiOutputs ?? []) : [],
+        );
+        setOmittedGeminiOutputCount(
+          "omittedGeminiOutputCount" in body
+            ? (body.omittedGeminiOutputCount ?? 0)
+            : 0,
+        );
         await refreshLatestScan();
         throw new Error(
           "error" in body ? body.error : "The inbox scan could not start.",
         );
       }
 
+      setGeminiOutputs(body.result.geminiOutputs);
+      setOmittedGeminiOutputCount(body.result.omittedGeminiOutputCount);
       setLatestScan(body.result.scan);
       setSettings((current) =>
         current
@@ -781,6 +809,34 @@ export default function App() {
           <p className="inline-status error-status" role="alert">
             {error}
           </p>
+        )}
+        {(geminiOutputs.length > 0 || omittedGeminiOutputCount > 0) && (
+          <div className="gemini-response-preview">
+            <h3>Gemini output (local only)</h3>
+            <p>
+              These are the model’s raw text responses. They may contain details
+              from the emails sent to Gemini. They are held in this page only
+              and are not saved by ApplyFlow.
+            </p>
+            {geminiOutputs.map((output, index) => (
+              <details key={`${output.gmailMessageId}-${index}`}>
+                <summary>
+                  {output.subject || "Email"} —{" "}
+                  {formatDateTime(output.receivedAt)}
+                </summary>
+                <pre>{output.text}</pre>
+                {output.truncated && (
+                  <p>The response was truncated to 4,000 characters.</p>
+                )}
+              </details>
+            ))}
+            {omittedGeminiOutputCount > 0 && (
+              <p>
+                {omittedGeminiOutputCount} additional response(s) were omitted
+                to keep the local result bounded.
+              </p>
+            )}
+          </div>
         )}
         {notice && (
           <p className="inline-status success-status" role="status">

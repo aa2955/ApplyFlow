@@ -85,7 +85,17 @@ The client ID and secret are read only by the local API and are never sent to
 the browser. Do not paste credentials or authorization URLs into issues or
 commits. Once Gmail and Gemini are configured, **Check inbox** retrieves
 messages from the initial date or saved successful checkpoint through the
-scan's captured end time.
+scan's captured end time. Gmail requests are paced at least one second apart,
+including pagination and retries. HTTP 429 and recognized HTTP 403 rate-limit
+errors are retried up to six times with exponential backoff and jitter.
+`Retry-After` is honored up to 64 seconds; longer requested waits stop the scan
+instead of retrying early. Permission and policy errors are not retried.
+Large first scans can take several minutes. If retries are exhausted, wait a
+few minutes before checking again. Subsequent scans reuse locally stored
+messages by Gmail ID, while still processing any unfinished extractions;
+completed extractions are not repeated. This avoids downloading the same
+message bodies again after a failed scan. No Google Cloud quotas or billing
+settings are changed.
 Results are paginated, filtered to exact window boundaries, and normalized to
 sender, subject, received date, snippet, and up to 20,000 characters of text.
 Messages are stored locally before extraction. Likely job-application messages

@@ -55,6 +55,7 @@ describe("Gemini extraction", () => {
   it("sends a bounded minimal payload and validates the versioned result", async () => {
     let requestBody = "";
     let apiKeyHeader: string | null = null;
+    const onResponse = vi.fn();
     const extractor = new GeminiExtractionService({
       apiKey: "test-key",
       fetcher: async (_input, init) => {
@@ -71,16 +72,30 @@ describe("Gemini extraction", () => {
     });
 
     await expect(
-      extractor.extract({
-        ...sourceMessage,
-        bodyText: `Application details ${"x".repeat(10_000)}`,
-      }),
+      extractor.extract(
+        {
+          ...sourceMessage,
+          bodyText: `Application details ${"x".repeat(10_000)}`,
+        },
+        onResponse,
+      ),
     ).resolves.toEqual(extractionResult);
+    expect(onResponse).toHaveBeenCalledWith({
+      text: JSON.stringify(extractionResult),
+      truncated: false,
+    });
 
     const request = JSON.parse(requestBody) as {
+      systemInstruction: { parts: Array<{ text: string }> };
       contents: Array<{ parts: Array<{ text: string }> }>;
       generationConfig: { maxOutputTokens: number };
     };
+    expect(request.systemInstruction.parts[0].text).toContain(
+      "Set schemaVersion to the integer 2",
+    );
+    expect(request.systemInstruction.parts[0].text).toContain(
+      "exactly these fields: company, role, location, jobUrl, dateApplied, status, lastUpdated, nextStep, contact, notes",
+    );
     const email = JSON.parse(request.contents[0].parts[0].text) as {
       sender: string;
       subject: string;
@@ -128,7 +143,57 @@ describe("Gemini extraction", () => {
     await expect(extractor.extract(sourceMessage)).rejects.toMatchObject({
       name: "GeminiExtractionError",
       code: "gemini_invalid_response",
+      responsePreview: JSON.stringify({
+        ...extractionResult,
+        kind: "status_update",
+        candidate: {
+          ...extractionResult.candidate,
+          status: "Maybe",
+        },
+      }),
+      message: expect.stringContaining(
+        "candidate.status must be one of Saved, Applied, Assessment, Interview, Offer, Rejected, Withdrawn, On Hold or null",
+      ),
     });
+  });
+
+  it("reports schema validation reasons without exposing email content", async () => {
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      ...extractionResult,
+                      schemaVersion: 1,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+    });
+
+    let error: unknown;
+    try {
+      await extractor.extract({
+        ...sourceMessage,
+        bodyText: "Private email body with application details",
+      });
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(GeminiExtractionError);
+    if (error instanceof Error) {
+      expect(error.message).toContain("schemaVersion must be the integer 2");
+      expect(error.message).not.toContain("Private email body");
+    }
   });
 
   it("accepts a status-update event with unknown candidate fields left empty", async () => {
@@ -175,6 +240,34 @@ describe("Gemini extraction", () => {
     await expect(extractor.extract(sourceMessage)).rejects.toMatchObject({
       code: "gemini_invalid_response",
       message: expect.stringContaining("oversized response"),
+    });
+  });
+
+  it("limits the response preview and marks it as truncated", async () => {
+    const responseText = JSON.stringify({
+      ...extractionResult,
+      schemaVersion: 1,
+      padding: "x".repeat(5_000),
+    });
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          candidates: [{ content: { parts: [{ text: responseText }] } }],
+        }),
+    });
+
+    const onResponse = vi.fn();
+    await expect(
+      extractor.extract(sourceMessage, onResponse),
+    ).rejects.toMatchObject({
+      code: "gemini_invalid_response",
+      responsePreview: responseText.slice(0, 4_000),
+      responsePreviewTruncated: true,
+    });
+    expect(onResponse).toHaveBeenCalledWith({
+      text: responseText.slice(0, 4_000),
+      truncated: true,
     });
   });
 

@@ -195,7 +195,7 @@ describe("GmailMessagePageSource", () => {
       for await (const page of source.fetchPages(window)) {
         yielded.push(...page.map((message) => message.gmailMessageId));
       }
-    }).rejects.toThrow("status 500");
+    }).rejects.toThrow("HTTP 500 while retrieving a message");
 
     expect(yielded).toEqual(["stored-message"]);
   });
@@ -206,7 +206,7 @@ describe("GmailMessagePageSource", () => {
       async () => new Response(null, { status: 403 }),
     );
     await expect(collectPages(apiFailure, window)).rejects.toThrow(
-      "status 403",
+      "HTTP 403 while listing messages",
     );
 
     const malformedJson = new GmailMessagePageSource(
@@ -229,7 +229,89 @@ describe("GmailMessagePageSource", () => {
       "repeated pagination token",
     );
   });
+
+  it("reports an allowlisted Gmail reason without exposing provider details", async () => {
+    const source = sourceWithRetrievalError(
+      JSON.stringify({
+        error: {
+          message: "Private email text and secret-access-token",
+          errors: [
+            {
+              reason: "insufficientPermissions",
+              message: "Private email text and secret-access-token",
+            },
+          ],
+        },
+      }),
+    );
+
+    const message = await collectPages(source, window).catch(
+      (error: Error) => error.message,
+    );
+
+    expect(message).toBe(
+      "Gmail returned HTTP 403 while retrieving a message (reason: insufficientPermissions).",
+    );
+  });
+
+  it.each([
+    ["unknown reason", '{"error":{"errors":[{"reason":"private-data"}]}}'],
+    ["malformed JSON", '{"error":{"errors":'],
+    ["unexpected shape", '{"error":{"reason":"forbidden"}}'],
+    [
+      "oversized response",
+      JSON.stringify({
+        error: {
+          errors: [{ reason: "forbidden" }],
+          message: "private-data".repeat(1_000),
+        },
+      }),
+    ],
+  ])("does not expose an %s in the Gmail error", async (_, body) => {
+    const message = await collectPages(
+      sourceWithRetrievalError(body),
+      window,
+    ).catch((error: Error) => error.message);
+
+    expect(message).toBe("Gmail returned HTTP 403 while retrieving a message.");
+    expect(message).not.toContain("private-data");
+  });
+
+  it("reports safe operation context for Gmail connectivity failures", async () => {
+    const source = new GmailMessagePageSource(
+      async () => "secret-access-token",
+      async () => {
+        throw new TypeError("fetch failed: secret-access-token");
+      },
+    );
+
+    let error: unknown;
+    try {
+      await collectPages(source, window);
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(GmailMessageSourceError);
+    if (error instanceof Error) {
+      expect(error.message).toContain(
+        "Could not reach Gmail while listing messages",
+      );
+      expect(error.message).not.toContain("secret-access-token");
+      expect(error.message).not.toContain("fetch failed");
+    }
+  });
 });
+
+function sourceWithRetrievalError(body: string): GmailMessagePageSource {
+  return new GmailMessagePageSource(
+    async () => "secret-access-token",
+    async (input) =>
+      new URL(String(input)).pathname.endsWith("/messages")
+        ? Response.json({ messages: [{ id: "private-message-id" }] })
+        : new Response(body, { status: 403 }),
+  );
+}
 
 async function collectPages(
   source: GmailMessagePageSource,

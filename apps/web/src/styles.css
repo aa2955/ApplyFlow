@@ -348,6 +348,32 @@ button:disabled {
   color: #8e3f2d;
 }
 
+.gemini-response-preview {
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #e6d9bb;
+  border-radius: 0.7rem;
+  background: #fffaf0;
+  color: #594b32;
+  font-size: 0.88rem;
+}
+
+.gemini-response-preview summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.gemini-response-preview pre {
+  max-height: 18rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border-radius: 0.45rem;
+  background: #f4f0e7;
+  color: #28251f;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .success-status {
   border-color: #cbe3d1;
   background: #f0f8f1;

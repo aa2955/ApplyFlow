@@ -23,6 +23,7 @@ import {
   GeminiExtractionError,
   type MessageExtractor,
 } from "./scans/gemini-extractor.js";
+import { GmailMessageSourceError } from "./scans/gmail-message-source.js";
 import { matchApplicationUpdate } from "./scans/application-matcher.js";
 
 export interface AppOptions {
@@ -357,7 +358,9 @@ export function createApp(options: AppOptions = {}) {
               failureCode:
                 error.cause instanceof GeminiExtractionError
                   ? error.cause.code
-                  : "scan_failed",
+                  : error.cause instanceof GmailMessageSourceError
+                    ? "gmail_source_error"
+                    : "scan_failed",
               causeName:
                 error.cause instanceof Error
                   ? error.cause.name
@@ -365,12 +368,27 @@ export function createApp(options: AppOptions = {}) {
             },
             "Inbox scan failed",
           );
+          const responsePreview =
+            error.cause instanceof GeminiExtractionError
+              ? error.cause.responsePreview
+              : undefined;
+          const responsePreviewTruncated =
+            error.cause instanceof GeminiExtractionError
+              ? error.cause.responsePreviewTruncated
+              : undefined;
           return reply.code(502).send({
             error:
               error.cause instanceof GeminiExtractionError
                 ? error.cause.message
-                : error.message,
+                : error.cause instanceof GmailMessageSourceError
+                  ? error.cause.message
+                  : error.message,
             scanId: error.scanId,
+            ...(responsePreview === undefined
+              ? {}
+              : { responsePreview, responsePreviewTruncated }),
+            geminiOutputs: error.geminiOutputs,
+            omittedGeminiOutputCount: error.omittedGeminiOutputCount,
           });
         }
         throw error;
