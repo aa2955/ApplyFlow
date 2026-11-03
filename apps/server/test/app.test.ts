@@ -438,6 +438,29 @@ describe("API", () => {
       selectedMatchCandidateId: "application-2",
       reviewStatus: "approved",
     });
+
+    const exportResponse = await app.inject({
+      method: "GET",
+      url: "/api/candidates/approved",
+    });
+    expect(exportResponse.statusCode).toBe(200);
+    expect(exportResponse.json()).toMatchObject({
+      candidates: expect.arrayContaining([
+        {
+          id: "status-proposal",
+          proposalType: "status_update",
+          selectedMatchCandidateId: "application-2",
+          candidate: { company: "Example Corp", status: "Interview" },
+          targetCandidate: {
+            company: "Example Corp",
+            role: "Software Engineer",
+          },
+        },
+      ]),
+    });
+    expect(JSON.stringify(exportResponse.json())).not.toContain(
+      updateSource.bodyText,
+    );
   });
 
   afterEach(async () => {

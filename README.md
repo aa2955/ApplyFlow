@@ -1,8 +1,8 @@
 # ApplyFlow
 
-ApplyFlow is a local-first personal job application tracker. It scans Gmail for application-related messages on demand and lets you review extracted details before any future workbook update.
+ApplyFlow is a local-first personal job application tracker. It scans Gmail for application-related messages on demand, lets you review extracted details, and writes approved changes directly to your selected Excel workbook.
 
-The repository contains the local application foundation, Gmail read-only OAuth, on-demand paginated message retrieval, Gemini-backed candidate extraction, and a local candidate review queue. Workbook import/export is not implemented.
+The repository contains the local application foundation, Gmail read-only OAuth, on-demand paginated message retrieval, Gemini-backed candidate extraction, a local candidate review queue, and approved `.xlsx` workbook export. Workbook import is not implemented.
 
 ## Technology
 
@@ -107,14 +107,27 @@ edit, approve, or dismiss each proposal. Later interview/status emails become
 separate update proposals; matching is limited to approved applications and
 uses company and role similarity with a documented threshold. Ambiguous
 matches require an explicit target selection, and unmatched status updates
-cannot be approved. No review action changes a workbook. A provider, quota,
-network, or validation failure keeps fetched messages and already extracted
-candidates, but does not advance the checkpoint.
+cannot be approved. Approval remains separate from workbook export: use the
+Excel workbook section to select the folder containing the `.xlsx` tracker,
+choose the workbook, then explicitly export approved applications. ApplyFlow
+supports the `Sheet1` template with Company, Role, Location, Job URL, Date
+Applied, Status, Last Updated, Next Step, Contact, and Notes columns. In
+Chrome or Edge, the selected folder permission is remembered locally. Exports
+update the selected workbook directly. Exact
+Company/Role/Date Applied duplicates are skipped. Potential duplicates and
+uncertain status-update row matches require a user choice before writing.
+Workbook bytes and browser file handles stay on the user's computer. Approved
+changes are written only after the user explicitly starts an export. A
+provider, quota, network, or validation failure keeps fetched messages and
+already extracted candidates, but does not advance the checkpoint.
 
 ## Planned workflow
 
 The first scan starts at a date chosen during setup. That date can be edited until the first successful scan; afterward it is locked, and subsequent on-demand scans continue from the saved checkpoint. Extracted candidates are preserved in a local review queue for editing, approval, or dismissal; later messages remain separate proposals and must match an approved application before approval.
 
-The workbook will be supplied by the user. ApplyFlow should preserve its layout and formatting when adding approved applications or updating clear matches; this repository does not include a starter workbook.
+The workbook is supplied by the user and is excluded from version control.
+ApplyFlow preserves the existing workbook's layout and formatting when adding
+approved applications or updating clear matches; this repository does not
+include a starter workbook.
 
 See [the architecture and scope](docs/architecture.md) for the proposed component design, implementation order, and the separately recorded future networking-digest idea.
