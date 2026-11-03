@@ -205,6 +205,24 @@ export function createApp(options: AppOptions = {}) {
       counts: store.getCandidateCounts(),
     }));
 
+    app.get("/api/candidates/approved", async () => {
+      const candidates = store.getApprovedCandidates();
+      const byId = new Map(
+        candidates.map((candidate) => [candidate.id, candidate]),
+      );
+      return {
+        candidates: candidates.map((candidate) => ({
+          id: candidate.id,
+          candidate: candidate.candidate,
+          proposalType: candidate.proposalType,
+          selectedMatchCandidateId: candidate.selectedMatchCandidateId,
+          targetCandidate: candidate.selectedMatchCandidateId
+            ? (byId.get(candidate.selectedMatchCandidateId)?.candidate ?? null)
+            : null,
+        })),
+      };
+    });
+
     app.put<{
       Params: { id: string };
       Body: { candidate?: unknown };

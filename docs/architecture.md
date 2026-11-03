@@ -32,7 +32,7 @@ limited to the minimum required.
   approves candidates before workbook changes are made.
 - Later messages update an existing company/role only when the match is clear.
 - The user supplies the workbook. Preserve its layout and formatting, and
-  produce a populated copy rather than committing personal workbook data.
+  write approved changes directly to it after explicit user action.
 - OAuth credentials, tokens, API keys, email content, and workbook data do not
   belong in source control or CI.
 - The future daily networking digest described below is not part of this first
@@ -46,8 +46,8 @@ with clear internal boundaries rather than separately deployed services.
 ### Proposed tech stack and boundaries
 
 Solid borders show the local application. Dashed borders show external
-services or user-selected local files. The workbook library is not selected
-yet.
+services or user-selected local files. ExcelJS edits the workbook in the
+browser after explicit folder access is granted.
 
 ```mermaid
 flowchart LR
@@ -58,7 +58,7 @@ flowchart LR
     Workflows["Application workflows<br/>scan, review, export"]
     GmailAdapter["Gmail adapter"]
     GeminiAdapter["Extraction adapter"]
-    WorkbookAdapter["Workbook adapter<br/>.xlsx library TBD"]
+    WorkbookAdapter["Browser workbook adapter<br/>ExcelJS"]
     Store["Persistence adapter<br/>better-sqlite3"]
     DB[("SQLite database<br/>OS application-data folder")]
     Workbook[("User's .xlsx workbook<br/>local file")]
@@ -76,7 +76,7 @@ flowchart LR
   Workflows --> Store
   GmailAdapter -.->|"OAuth, read-only messages"| Gmail
   GeminiAdapter -.->|"relevant message content"| Gemini
-  WorkbookAdapter -.->|"read template / write populated copy"| Workbook
+  WorkbookAdapter -.->|"read / update approved rows"| Workbook
   Store --> DB
 ```
 
@@ -94,9 +94,12 @@ conservative status-update matching, local candidate persistence, checkpoint
 handling, startup recovery, and a candidate-review UI. The UI shows source
 email context and match evidence, supports editing, and records explicit
 approval or dismissal decisions. Ambiguous status updates require choosing an
-approved application; unmatched updates cannot be approved. Workbook import,
-export, and writes remain future work. Gmail message retrieval is enabled only
-after a user-authorized OAuth connection.
+approved application; unmatched updates cannot be approved. Approved
+applications can be exported from Chrome or Edge directly to the
+user-selected `.xlsx` workbook. The browser remembers the selected directory
+handle in IndexedDB and writes to the selected file after explicit user action.
+Gmail message retrieval is enabled only after a user-authorized OAuth
+connection.
 
 ### Responsibilities
 
@@ -114,8 +117,10 @@ after a user-authorized OAuth connection.
   result. The API key remains server-side.
 - **SQLite persistence:** settings, scan history/checkpoints, deduplicated
   fetched messages, and review candidates.
-- **Workbook adapter:** read the user's selected workbook and append or update
-  only approved changes while preserving formatting; write a populated copy.
+- **Workbook adapter:** use the browser's File System Access API and ExcelJS
+  to read the selected `.xlsx`, append or update only approved changes while
+  preserving styles and table ranges, and write changes directly to the
+  selected workbook after explicit user action.
 
 ## Scan and review flow
 
@@ -172,8 +177,8 @@ flowchart TD
    another scan can begin.
 6. The user reviews and edits candidates. Nothing is written to the workbook
    before approval.
-7. The workbook adapter applies approved additions and clear matches to a
-   populated copy of the user's workbook. Workbook export results are tracked
+7. The workbook adapter applies approved additions and clear matches directly
+   to the user's selected workbook. Workbook export results are tracked
    separately from scan completion.
 
 Implementation must make both completion boundaries explicit. A workbook
@@ -197,9 +202,11 @@ revokes and removes the Gmail credential when Google permits it. The Gemini
 free-tier data-use tradeoff is accepted for the prototype, but current terms
 and quotas must be revisited before production.
 
-The user-provided workbook and generated populated copies remain local and are
-excluded from version control. CI builds and tests must use synthetic fixtures,
-never the user's workbook, Gmail data, or secrets.
+The user-provided workbook remains local and is excluded from version control.
+The browser stores only the granted directory handle and selected workbook
+name in IndexedDB; workbook bytes are read and written locally and are not
+sent to the API. CI builds and tests must use synthetic fixtures, never the
+user's workbook, Gmail data, or secrets.
 
 ## Future idea: daily NYC networking digest
 
@@ -231,12 +238,10 @@ Until these decisions are made, treat the digest as a backlog concept only.
 
 ## Remaining implementation order
 
-1. Complete the user's workbook template and document its columns, statuses,
-   and matching rules.
-2. Implement approved workbook export/update, preserving formatting and
-   testing with synthetic workbooks.
-3. Revisit security, privacy, retention, recovery, and packaging before
+1. Validate export behavior against additional user-supplied workbook layouts
+   without committing those workbooks.
+2. Revisit security, privacy, retention, recovery, and packaging before
    calling the app production-ready.
-4. Consider the daily networking digest separately, only after the user
+3. Consider the daily networking digest separately, only after the user
    provides their resume/qualifications and makes the open product and
    integration decisions above.

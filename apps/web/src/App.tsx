@@ -1,4 +1,18 @@
 import { useEffect, useState } from "react";
+import type {
+  ApprovedWorkbookCandidate,
+  WorkbookExportConflict,
+  WorkbookResolution,
+} from "./workbook-export";
+import {
+  chooseWorkbookDirectory,
+  ensureWorkbookPermission,
+  isDirectoryPickerSupported,
+  listWorkbookNames,
+  loadWorkbookSelection,
+  saveWorkbookSelection,
+  type WorkbookSelection,
+} from "./workbook-access";
 
 interface ScanSettings {
   initialScanAt: string;
@@ -92,6 +106,10 @@ interface CandidateQueueResponse {
   counts: CandidateCounts;
 }
 
+interface ApprovedCandidatesResponse {
+  candidates: ApprovedWorkbookCandidate[];
+}
+
 const APPLICATION_STATUSES: readonly ApplicationStatus[] = [
   "Saved",
   "Applied",
@@ -116,6 +134,20 @@ export default function App() {
     dismissed: 0,
   });
   const [reviewActionId, setReviewActionId] = useState<string | null>(null);
+  const [workbookSelection, setWorkbookSelection] =
+    useState<WorkbookSelection | null>(null);
+  const [workbookDirectory, setWorkbookDirectory] =
+    useState<FileSystemDirectoryHandle | null>(null);
+  const [workbookNames, setWorkbookNames] = useState<string[]>([]);
+  const [workbookError, setWorkbookError] = useState<string | null>(null);
+  const [workbookNotice, setWorkbookNotice] = useState<string | null>(null);
+  const [workbookBusy, setWorkbookBusy] = useState(false);
+  const [exportConflicts, setExportConflicts] = useState<
+    WorkbookExportConflict[]
+  >([]);
+  const [exportResolutions, setExportResolutions] = useState<
+    Record<string, string>
+  >({});
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [gmailEmail, setGmailEmail] = useState("");
   const [initialScanDate, setInitialScanDate] = useState("");
@@ -253,6 +285,52 @@ export default function App() {
       clearTimeout(timeout);
     };
   }, [gmailStatus?.status]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isDirectoryPickerSupported()) {
+      return () => {
+        active = false;
+      };
+    }
+
+    void loadWorkbookSelection()
+      .then(async (selection) => {
+        if (!active || !selection) {
+          return;
+        }
+        setWorkbookDirectory(selection.directoryHandle);
+        setWorkbookSelection(selection);
+        if (
+          (await selection.directoryHandle.queryPermission({
+            mode: "readwrite",
+          })) === "granted"
+        ) {
+          const names = await listWorkbookNames(selection.directoryHandle);
+          if (active) {
+            setWorkbookNames(names);
+            if (!names.includes(selection.workbookName)) {
+              setWorkbookError(
+                "The saved workbook is no longer in the selected folder. Choose the folder and workbook again.",
+              );
+            }
+          }
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setWorkbookError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Could not restore workbook access.",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function saveSetup(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -448,7 +526,7 @@ export default function App() {
   async function saveReviewCandidate(
     id: string,
     candidate: ApplicationCandidate,
-  ): Promise<void> {
+  ): Promise<boolean> {
     setError(null);
     setNotice(null);
     setReviewActionId(id);
@@ -474,12 +552,14 @@ export default function App() {
       setNotice(
         "Candidate details saved; any status-update match was recalculated.",
       );
+      return true;
     } catch (saveError) {
       setError(
         saveError instanceof Error
           ? saveError.message
           : "Could not save this candidate.",
       );
+      return false;
     } finally {
       setReviewActionId(null);
     }
@@ -527,6 +607,166 @@ export default function App() {
       );
     } finally {
       setReviewActionId(null);
+    }
+  }
+
+  async function chooseWorkbookFolder(): Promise<void> {
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setWorkbookBusy(true);
+    try {
+      const directoryHandle = await chooseWorkbookDirectory();
+      await ensureWorkbookPermission(directoryHandle);
+      const names = await listWorkbookNames(directoryHandle);
+      if (names.length === 0) {
+        throw new Error(
+          "No .xlsx workbooks were found in that folder. Choose the folder containing your tracker workbook.",
+        );
+      }
+      setWorkbookDirectory(directoryHandle);
+      setWorkbookSelection(null);
+      setWorkbookNames(names);
+      setExportConflicts([]);
+      setExportResolutions({});
+    } catch (selectionError) {
+      if (
+        selectionError instanceof DOMException &&
+        selectionError.name === "AbortError"
+      ) {
+        return;
+      }
+      setWorkbookError(
+        selectionError instanceof Error
+          ? selectionError.message
+          : "Could not access the selected workbook folder.",
+      );
+    } finally {
+      setWorkbookBusy(false);
+    }
+  }
+
+  async function selectWorkbook(workbookName: string): Promise<void> {
+    if (!workbookDirectory || !workbookName) {
+      setWorkbookSelection(null);
+      return;
+    }
+    const selection: WorkbookSelection = {
+      directoryHandle: workbookDirectory,
+      workbookName,
+    };
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setWorkbookBusy(true);
+    try {
+      await saveWorkbookSelection(selection);
+      setWorkbookSelection(selection);
+      setExportConflicts([]);
+      setExportResolutions({});
+    } catch (selectionError) {
+      setWorkbookError(
+        selectionError instanceof Error
+          ? selectionError.message
+          : "Could not save the selected workbook.",
+      );
+    } finally {
+      setWorkbookBusy(false);
+    }
+  }
+
+  async function exportApprovedWorkbook(): Promise<void> {
+    if (!workbookSelection) {
+      return;
+    }
+    setWorkbookError(null);
+    setWorkbookNotice(null);
+    setWorkbookBusy(true);
+    try {
+      const { directoryHandle } = workbookSelection;
+      await ensureWorkbookPermission(directoryHandle);
+      const response = await fetch("/api/candidates/approved");
+      const body = (await response.json()) as
+        ApprovedCandidatesResponse | ApiError;
+      if (!response.ok || !("candidates" in body)) {
+        throw new Error(
+          "error" in body && body.error
+            ? body.error
+            : "Could not load approved applications for export.",
+        );
+      }
+      if (body.candidates.length === 0) {
+        setExportConflicts([]);
+        setExportResolutions({});
+        setWorkbookNotice("There are no approved applications to export.");
+        return;
+      }
+
+      const { applyApprovedCandidates, loadWorkbook, writeWorkbook } =
+        await import("./workbook-export");
+      const inputHandle = await directoryHandle.getFileHandle(
+        workbookSelection.workbookName,
+      );
+      const inputFile = await inputHandle.getFile();
+      const workbook = await loadWorkbook(await inputFile.arrayBuffer());
+      const result = applyApprovedCandidates(
+        workbook,
+        body.candidates,
+        parseExportResolutions(exportResolutions),
+      );
+      if (result.conflicts.length > 0) {
+        setExportConflicts(result.conflicts);
+        setWorkbookNotice(
+          "Review the possible workbook matches below before exporting.",
+        );
+        return;
+      }
+      setExportConflicts([]);
+      setExportResolutions({});
+      if (result.added + result.updated === 0) {
+        setWorkbookNotice(
+          `No workbook changes were needed. ${result.duplicates} exact duplicate${result.duplicates === 1 ? "" : "s"} skipped; ${result.skipped} item${result.skipped === 1 ? "" : "s"} skipped by you.`,
+        );
+        return;
+      }
+
+      let writable: FileSystemWritableFileStream | null = null;
+      try {
+        writable = await inputHandle.createWritable({
+          keepExistingData: false,
+        });
+        await writable.write(await writeWorkbook(workbook));
+        await writable.close();
+      } catch (writeError) {
+        if (writable) {
+          try {
+            await writable.abort(writeError);
+          } catch (abortError) {
+            throw new AggregateError(
+              [writeError, abortError],
+              `The workbook update failed and could not be safely rolled back. Check "${workbookSelection.workbookName}" before retrying.`,
+              { cause: abortError },
+            );
+          }
+        }
+        if (isWorkbookStateConflict(writeError)) {
+          throw new Error(
+            "The workbook changed on disk while ApplyFlow was preparing the update. Close it in Excel or wait for cloud sync to finish, then choose the folder and workbook again and retry. ApplyFlow did not save the export.",
+            { cause: writeError },
+          );
+        }
+        throw writeError;
+      }
+
+      setWorkbookNotice(
+        `Updated "${workbookSelection.workbookName}" with ${result.added} new application${result.added === 1 ? "" : "s"} and ${result.updated} update${result.updated === 1 ? "" : "s"}. ${result.duplicates} exact duplicate${result.duplicates === 1 ? "" : "s"} skipped.`,
+      );
+    } catch (exportError) {
+      setWorkbookError(
+        exportError instanceof Error
+          ? exportError.message
+          : "Could not export approved applications.",
+      );
+    } finally {
+      setWorkbookBusy(false);
     }
   }
 
@@ -818,6 +1058,146 @@ export default function App() {
           <span>Approved: {candidateCounts.approved}</span>
           <span>Dismissed: {candidateCounts.dismissed}</span>
         </div>
+        <div className="workbook-export">
+          <div>
+            <h3>Excel workbook</h3>
+            <p className="field-help">
+              Apply approved changes directly to your selected workbook.
+            </p>
+          </div>
+          {isDirectoryPickerSupported() ? (
+            <>
+              <div className="workbook-controls">
+                <button
+                  type="button"
+                  disabled={workbookBusy}
+                  onClick={() => void chooseWorkbookFolder()}
+                >
+                  {workbookSelection
+                    ? "Change workbook folder"
+                    : "Choose workbook folder"}
+                </button>
+                {workbookDirectory && workbookNames.length > 0 && (
+                  <div className="workbook-select">
+                    <label htmlFor="workbook-name">Workbook</label>
+                    <select
+                      id="workbook-name"
+                      value={workbookSelection?.workbookName ?? ""}
+                      disabled={workbookBusy}
+                      onChange={(event) =>
+                        void selectWorkbook(event.target.value)
+                      }
+                    >
+                      <option value="">Select an .xlsx workbook</option>
+                      {workbookNames.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={
+                    workbookBusy ||
+                    !workbookSelection ||
+                    candidateCounts.approved === 0 ||
+                    exportConflicts.some(
+                      (conflict) => !exportResolutions[conflict.candidateId],
+                    )
+                  }
+                  onClick={() => void exportApprovedWorkbook()}
+                >
+                  {workbookBusy
+                    ? "Working…"
+                    : exportConflicts.length > 0
+                      ? "Continue export"
+                      : "Export approved applications"}
+                </button>
+              </div>
+              {exportConflicts.length > 0 && (
+                <div className="export-conflicts">
+                  <h4>Review workbook matches</h4>
+                  <p className="field-help">
+                    Choose how each uncertain match should be handled before
+                    continuing.
+                  </p>
+                  {exportConflicts.map((conflict) => (
+                    <div className="export-conflict" key={conflict.candidateId}>
+                      <strong>
+                        {conflict.company || "Unknown company"}
+                        {conflict.role ? ` · ${conflict.role}` : ""}
+                      </strong>
+                      <p>{conflict.reason}</p>
+                      {conflict.matchingRows.map((row) => (
+                        <p className="field-help" key={row.rowNumber}>
+                          Row {row.rowNumber}: {row.company} · {row.role}
+                          {row.dateApplied ? ` · ${row.dateApplied}` : ""}
+                        </p>
+                      ))}
+                      <label
+                        htmlFor={`export-resolution-${conflict.candidateId}`}
+                      >
+                        Resolution
+                      </label>
+                      <select
+                        id={`export-resolution-${conflict.candidateId}`}
+                        value={exportResolutions[conflict.candidateId] ?? ""}
+                        disabled={workbookBusy}
+                        onChange={(event) =>
+                          setExportResolutions((current) => ({
+                            ...current,
+                            [conflict.candidateId]: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">Choose an action</option>
+                        {conflict.proposalType === "new_application" && (
+                          <option value="append">
+                            Append as a new application
+                          </option>
+                        )}
+                        {conflict.proposalType === "status_update" &&
+                          conflict.matchingRows.length === 0 && (
+                            <option value="append">
+                              Add this update as a new row
+                            </option>
+                          )}
+                        {conflict.proposalType === "status_update" &&
+                          conflict.matchingRows.map((row) => (
+                            <option
+                              key={row.rowNumber}
+                              value={`update:${row.rowNumber}`}
+                            >
+                              Update workbook row {row.rowNumber}
+                            </option>
+                          ))}
+                        <option value="skip">Skip this candidate</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {workbookError && (
+                <p className="inline-status error-status" role="alert">
+                  {workbookError}
+                </p>
+              )}
+              {workbookNotice && (
+                <p className="inline-status success-status" role="status">
+                  {workbookNotice}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="inline-status">
+              Workbook export needs the file and folder picker in Chrome or
+              Edge. Your approved applications remain saved locally.
+            </p>
+          )}
+        </div>
         {reviewCandidates.length === 0 ? (
           <p className="field-help empty-review">
             {isLoading
@@ -832,9 +1212,7 @@ export default function App() {
                 candidate={candidate}
                 disabled={reviewActionId !== null}
                 saving={reviewActionId === candidate.id}
-                onSave={(updated) =>
-                  void saveReviewCandidate(candidate.id, updated)
-                }
+                onSave={(updated) => saveReviewCandidate(candidate.id, updated)}
                 onDecision={(status, selectedId) =>
                   void decideReviewCandidate(candidate.id, status, selectedId)
                 }
@@ -845,11 +1223,43 @@ export default function App() {
       </section>
 
       <p className="privacy-note">
-        Gmail access is read-only. Review candidates before any workbook
-        changes; this build does not modify your workbook.
+        Gmail access is read-only. Approved workbook changes are written
+        directly to your selected local workbook.
       </p>
     </main>
   );
+}
+
+function isWorkbookStateConflict(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "InvalidStateError") {
+    return true;
+  }
+  return (
+    error instanceof Error &&
+    error.message.includes(
+      "state cached in an interface object was made but the state had changed since it was read from disk",
+    )
+  );
+}
+
+function parseExportResolutions(
+  resolutions: Readonly<Record<string, string>>,
+): Record<string, WorkbookResolution> {
+  const parsed: Record<string, WorkbookResolution> = {};
+  for (const [candidateId, value] of Object.entries(resolutions)) {
+    if (value === "append" || value === "skip") {
+      parsed[candidateId] = { action: value };
+      continue;
+    }
+    const updateMatch = /^update:(\d+)$/.exec(value);
+    if (updateMatch) {
+      parsed[candidateId] = {
+        action: "update",
+        rowNumber: Number(updateMatch[1]),
+      };
+    }
+  }
+  return parsed;
 }
 
 function ReviewCandidateCard({
@@ -862,13 +1272,14 @@ function ReviewCandidateCard({
   candidate: ReviewCandidate;
   disabled: boolean;
   saving: boolean;
-  onSave: (candidate: ApplicationCandidate) => void;
+  onSave: (candidate: ApplicationCandidate) => Promise<boolean>;
   onDecision: (
     status: "approved" | "dismissed",
     selectedMatchCandidateId?: string,
   ) => void;
 }) {
   const [draft, setDraft] = useState(candidate.candidate);
+  const [isEditing, setIsEditing] = useState(false);
   const initialMatch =
     candidate.selectedMatchCandidateId ??
     (candidate.matchResult.status === "matched"
@@ -882,6 +1293,11 @@ function ReviewCandidateCard({
     setDraft((current) => ({ ...current, [field]: value || null }));
   }
 
+  const hasDraftChanges = Object.keys(draft).some(
+    (field) =>
+      draft[field as keyof ApplicationCandidate] !==
+      candidate.candidate[field as keyof ApplicationCandidate],
+  );
   const canApprove =
     candidate.proposalType !== "status_update" ||
     (candidate.matchResult.status === "matched" &&
@@ -963,6 +1379,19 @@ function ReviewCandidateCard({
         </div>
       )}
 
+      <div className="candidate-edit-heading">
+        <h4>Application details</h4>
+        {!isEditing && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setIsEditing(true)}
+          >
+            Edit fields
+          </button>
+        )}
+      </div>
+
       <div className="candidate-fields">
         <CandidateTextField
           candidateId={candidate.id}
@@ -970,7 +1399,7 @@ function ReviewCandidateCard({
           label="Company"
           value={draft.company}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <CandidateTextField
           candidateId={candidate.id}
@@ -978,7 +1407,7 @@ function ReviewCandidateCard({
           label="Role"
           value={draft.role}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <CandidateTextField
           candidateId={candidate.id}
@@ -986,7 +1415,7 @@ function ReviewCandidateCard({
           label="Location"
           value={draft.location}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <CandidateTextField
           candidateId={candidate.id}
@@ -994,7 +1423,7 @@ function ReviewCandidateCard({
           label="Job URL"
           value={draft.jobUrl}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <CandidateTextField
           candidateId={candidate.id}
@@ -1002,7 +1431,7 @@ function ReviewCandidateCard({
           label="Date applied"
           value={draft.dateApplied}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
           type="date"
         />
         <div className="candidate-field">
@@ -1010,7 +1439,7 @@ function ReviewCandidateCard({
           <select
             id={`status-${candidate.id}`}
             value={draft.status ?? ""}
-            disabled={disabled}
+            disabled={disabled || !isEditing}
             onChange={(event) => updateField("status", event.target.value)}
           >
             <option value="">Not specified</option>
@@ -1027,7 +1456,7 @@ function ReviewCandidateCard({
           label="Last updated"
           value={draft.lastUpdated}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
           type="date"
         />
         <CandidateTextField
@@ -1036,7 +1465,7 @@ function ReviewCandidateCard({
           label="Next step"
           value={draft.nextStep}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <CandidateTextField
           candidateId={candidate.id}
@@ -1044,14 +1473,14 @@ function ReviewCandidateCard({
           label="Contact"
           value={draft.contact}
           onChange={updateField}
-          disabled={disabled}
+          disabled={disabled || !isEditing}
         />
         <div className="candidate-field candidate-notes">
           <label htmlFor={`notes-${candidate.id}`}>Notes</label>
           <textarea
             id={`notes-${candidate.id}`}
             value={draft.notes ?? ""}
-            disabled={disabled}
+            disabled={disabled || !isEditing}
             rows={3}
             onChange={(event) => updateField("notes", event.target.value)}
           />
@@ -1059,18 +1488,48 @@ function ReviewCandidateCard({
       </div>
 
       <div className="candidate-actions">
-        <button type="button" disabled={disabled} onClick={() => onSave(draft)}>
-          {saving ? "Saving…" : "Save edits"}
-        </button>
+        {isEditing && (
+          <>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                setDraft(candidate.candidate);
+                setIsEditing(false);
+              }}
+            >
+              Cancel edits
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                void onSave(draft).then((saved) => {
+                  if (saved) {
+                    setIsEditing(false);
+                  }
+                });
+              }}
+            >
+              {saving ? "Saving…" : "Save edits"}
+            </button>
+          </>
+        )}
         <button
           className="primary-button"
           type="button"
           disabled={disabled || !canApprove}
-          onClick={() =>
-            onDecision("approved", selectedMatchCandidateId || undefined)
-          }
+          onClick={() => {
+            const approve = async () => {
+              if (hasDraftChanges && !(await onSave(draft))) {
+                return;
+              }
+              onDecision("approved", selectedMatchCandidateId || undefined);
+            };
+            void approve();
+          }}
         >
-          Approve
+          {hasDraftChanges ? "Save edits & approve" : "Approve"}
         </button>
         <button
           type="button"

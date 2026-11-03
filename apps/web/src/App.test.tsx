@@ -344,6 +344,7 @@ describe("App", () => {
     const approveButton = screen.getByRole("button", { name: "Approve" });
     expect(approveButton).toBeDisabled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Edit fields" }));
     fireEvent.change(screen.getByLabelText("Company"), {
       target: { value: "Edited Example Corp" },
     });
