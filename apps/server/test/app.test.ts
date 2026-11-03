@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { GmailOAuthService } from "../src/auth/gmail-oauth.js";
 import { GeminiExtractionError } from "../src/scans/gemini-extractor.js";
+import { GmailMessageSourceError } from "../src/scans/gmail-message-source.js";
 import {
   openLocalStore,
   type LocalStore,
@@ -84,6 +85,84 @@ describe("API", () => {
       status: "failed",
       failureCode: "gemini_quota",
     });
+  });
+
+  it("returns a bounded Gemini response preview for local diagnostics", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [message];
+        },
+      },
+      extractor: {
+        async extract(_message, onResponse) {
+          onResponse?.({ text: '{"schemaVersion":1}', truncated: false });
+          throw new GeminiExtractionError(
+            "gemini_invalid_response",
+            "Gemini returned extraction data that failed validation.",
+            undefined,
+            { text: '{"schemaVersion":1}', truncated: false },
+          );
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toMatchObject({
+      error: "Gemini returned extraction data that failed validation.",
+      responsePreview: '{"schemaVersion":1}',
+      responsePreviewTruncated: false,
+      geminiOutputs: [
+        {
+          gmailMessageId: message.gmailMessageId,
+          subject: message.subject,
+          receivedAt: message.receivedAt,
+          text: '{"schemaVersion":1}',
+          truncated: false,
+        },
+      ],
+    });
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
+  });
+
+  it("reports Gmail source errors and records a specific scan failure code", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [];
+          throw new GmailMessageSourceError(
+            "Gmail returned HTTP 403 while retrieving a message (reason: insufficientPermissions).",
+          );
+        },
+      },
+      extractor: {
+        async extract() {
+          return null;
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json().error).toBe(
+      "Gmail returned HTTP 403 while retrieving a message (reason: insufficientPermissions).",
+    );
+    expect(store.getLatestScanRun()).toMatchObject({
+      status: "failed",
+      failureCode: "gmail_source_error",
+    });
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
   });
 
   it("reuses completed per-message extractions when an incomplete scan is retried", async () => {
@@ -525,6 +604,47 @@ describe("API", () => {
       response.json().result.scan.windowEnd,
     );
     expect(store?.getLatestScanRun()?.status).toBe("completed");
+  });
+
+  it("returns bounded Gemini text outputs without persisting them", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [message];
+        },
+      },
+      extractor: {
+        async extract(_message, onResponse) {
+          onResponse?.({
+            text: '{"kind":"new_application"}',
+            truncated: false,
+          });
+          return null;
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().result).toMatchObject({
+      geminiOutputs: [
+        {
+          gmailMessageId: message.gmailMessageId,
+          subject: message.subject,
+          receivedAt: message.receivedAt,
+          text: '{"kind":"new_application"}',
+          truncated: false,
+        },
+      ],
+      omittedGeminiOutputCount: 0,
+    });
+    expect(store.getSourceMessage(message.gmailMessageId)).toEqual(message);
+    expect(store.hasMessageExtraction(message.gmailMessageId)).toBe(false);
   });
 
   it("rejects a second scan while the first scan is still running", async () => {

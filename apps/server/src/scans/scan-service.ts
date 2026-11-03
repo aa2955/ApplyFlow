@@ -8,6 +8,7 @@ import {
   GeminiExtractionError,
   type MessageExtractor,
 } from "./gemini-extractor.js";
+import { GmailMessageSourceError } from "./gmail-message-source.js";
 import { matchApplicationUpdate } from "./application-matcher.js";
 import type { CandidateMatchResult } from "../storage/local-store.js";
 
@@ -24,6 +25,16 @@ export interface ScanResult {
   scan: ScanRun;
   pagesStored: number;
   messagesStored: number;
+  geminiOutputs: GeminiOutput[];
+  omittedGeminiOutputCount: number;
+}
+
+export interface GeminiOutput {
+  gmailMessageId: string;
+  subject: string;
+  receivedAt: string;
+  text: string;
+  truncated: boolean;
 }
 
 export class ScanNotConfiguredError extends Error {
@@ -44,6 +55,8 @@ export class ScanExecutionError extends Error {
   constructor(
     readonly scanId: string,
     options: ErrorOptions,
+    readonly geminiOutputs: GeminiOutput[] = [],
+    readonly omittedGeminiOutputCount = 0,
   ) {
     super(
       "The inbox scan failed. The saved checkpoint was not advanced.",
@@ -91,6 +104,8 @@ export class ScanService {
 
     let pagesStored = 0;
     let messagesStored = 0;
+    const geminiOutputs: GeminiOutput[] = [];
+    let omittedGeminiOutputCount = 0;
 
     try {
       for await (const page of this.pageSource.fetchPages(scan)) {
@@ -101,7 +116,19 @@ export class ScanService {
             if (this.store.hasMessageExtraction(message.gmailMessageId)) {
               continue;
             }
-            const result = await this.extractor.extract(message);
+            const result = await this.extractor.extract(message, (output) => {
+              const geminiOutput: GeminiOutput = {
+                gmailMessageId: message.gmailMessageId,
+                subject: message.subject.slice(0, 500),
+                receivedAt: message.receivedAt,
+                ...output,
+              };
+              if (geminiOutputs.length < MAX_GEMINI_OUTPUTS_PER_SCAN) {
+                geminiOutputs.push(geminiOutput);
+              } else {
+                omittedGeminiOutputCount += 1;
+              }
+            });
             if (result) {
               const matchResult: CandidateMatchResult =
                 result.kind === "status_update" && result.candidate
@@ -130,12 +157,22 @@ export class ScanService {
       }
 
       this.store.completeScan(scan.id, this.now().toISOString());
-      return { scan, pagesStored, messagesStored };
+      return {
+        scan,
+        pagesStored,
+        messagesStored,
+        geminiOutputs,
+        omittedGeminiOutputCount,
+      };
     } catch (error) {
       try {
         this.store.failScan(
           scan.id,
-          error instanceof GeminiExtractionError ? error.code : "scan_failed",
+          error instanceof GeminiExtractionError
+            ? error.code
+            : error instanceof GmailMessageSourceError
+              ? "gmail_source_error"
+              : "scan_failed",
           this.now().toISOString(),
         );
       } catch (stateError) {
@@ -146,7 +183,14 @@ export class ScanService {
         );
       }
 
-      throw new ScanExecutionError(scan.id, { cause: error });
+      throw new ScanExecutionError(
+        scan.id,
+        { cause: error },
+        geminiOutputs,
+        omittedGeminiOutputCount,
+      );
     }
   }
 }
+
+const MAX_GEMINI_OUTPUTS_PER_SCAN = 25;

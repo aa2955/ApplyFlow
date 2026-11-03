@@ -4,11 +4,34 @@ import type { SourceMessage } from "../storage/local-store.js";
 const GMAIL_API_ROOT = "https://gmail.googleapis.com/gmail/v1/users/me";
 const MAX_BODY_CHARS = 20_000;
 const MAX_SNIPPET_CHARS = 1_000;
+const MAX_ERROR_BODY_BYTES = 8_192;
+const GMAIL_ERROR_REASONS = new Set([
+  "accessNotConfigured",
+  "dailyLimitExceeded",
+  "domainPolicy",
+  "failedPrecondition",
+  "forbidden",
+  "insufficientPermissions",
+  "mailServiceNotEnabled",
+  "rateLimitExceeded",
+  "userRateLimitExceeded",
+]);
 
 type Fetcher = (
   input: string | URL | Request,
   init?: RequestInit,
 ) => Promise<Response>;
+
+interface GmailSourceOptions {
+  getStoredMessage?: (messageId: string) => SourceMessage | null;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+  random?: () => number;
+}
+
+const REQUEST_INTERVAL_MS = 1_000;
+const MAX_RATE_LIMIT_RETRIES = 6;
+const MAX_RETRY_DELAY_MS = 64_000;
 
 interface ListedMessage {
   id: string;
@@ -51,10 +74,22 @@ export class GmailMessageSourceError extends Error {
 }
 
 export class GmailMessagePageSource implements MessagePageSource {
+  private nextRequestAt = 0;
+  private readonly now: () => number;
+  private readonly sleep: (milliseconds: number) => Promise<void>;
+  private readonly random: () => number;
+
   constructor(
     private readonly getAccessToken: () => Promise<string>,
     private readonly fetcher: Fetcher = fetch,
-  ) {}
+    private readonly options: GmailSourceOptions = {},
+  ) {
+    this.now = options.now ?? Date.now;
+    this.sleep =
+      options.sleep ??
+      ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.random = options.random ?? Math.random;
+  }
 
   async *fetchPages(
     window: ScanWindow,
@@ -65,22 +100,26 @@ export class GmailMessagePageSource implements MessagePageSource {
       throw new GmailMessageSourceError("The Gmail scan window is invalid.");
     }
 
-    const accessToken = await this.getAccessToken();
     const query = buildDateQuery(start, end);
     let pageToken: string | null = null;
     const usedPageTokens = new Set<string>();
 
     do {
-      const page = await this.listMessages(accessToken, query, pageToken);
+      const page = await this.listMessages(query, pageToken);
       const messages: SourceMessage[] = [];
       for (const listedMessage of page.messages) {
         try {
-          const message = await this.getMessage(accessToken, listedMessage.id);
-          const receivedAtMs = Number(message.internalDate);
+          const message =
+            this.options.getStoredMessage?.(listedMessage.id) ??
+            normalizeMessage(
+              await this.getMessage(listedMessage.id),
+              new Date(this.now()).toISOString(),
+            );
+          const receivedAtMs = Date.parse(message.receivedAt);
           if (receivedAtMs < start || receivedAtMs > end) {
             continue;
           }
-          messages.push(normalizeMessage(message, new Date().toISOString()));
+          messages.push(message);
         } catch (error) {
           if (messages.length > 0) {
             yield messages;
@@ -103,7 +142,6 @@ export class GmailMessagePageSource implements MessagePageSource {
   }
 
   private async listMessages(
-    accessToken: string,
     query: string,
     pageToken: string | null,
   ): Promise<ListedPage> {
@@ -114,7 +152,7 @@ export class GmailMessagePageSource implements MessagePageSource {
       url.searchParams.set("pageToken", pageToken);
     }
 
-    const result = await this.requestJson(url, accessToken);
+    const result = await this.requestJson(url, "listing messages");
     if (!isRecord(result)) {
       throw new GmailMessageSourceError(
         "Gmail returned an invalid message-list response.",
@@ -152,15 +190,12 @@ export class GmailMessagePageSource implements MessagePageSource {
     };
   }
 
-  private async getMessage(
-    accessToken: string,
-    messageId: string,
-  ): Promise<GmailMessage> {
+  private async getMessage(messageId: string): Promise<GmailMessage> {
     const url = new URL(
       `${GMAIL_API_ROOT}/messages/${encodeURIComponent(messageId)}`,
     );
     url.searchParams.set("format", "full");
-    const result = await this.requestJson(url, accessToken);
+    const result = await this.requestJson(url, "retrieving a message");
 
     if (
       !isRecord(result) ||
@@ -188,24 +223,122 @@ export class GmailMessagePageSource implements MessagePageSource {
     };
   }
 
-  private async requestJson(url: URL, accessToken: string): Promise<unknown> {
-    const response = await this.fetcher(url, {
-      headers: { authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      throw new GmailMessageSourceError(
-        `Gmail API request failed with status ${response.status}.`,
-      );
-    }
-    try {
-      return await response.json();
-    } catch {
-      throw new GmailMessageSourceError(
-        "Gmail returned a response that was not valid JSON.",
-      );
+  private async requestJson(url: URL, operation: string): Promise<unknown> {
+    for (let attempt = 0; ; attempt += 1) {
+      const waitMs = this.nextRequestAt - this.now();
+      if (waitMs > 0) await this.sleep(waitMs);
+      // Resolve credentials again after waits so long scans can refresh expired tokens.
+      const accessToken = await this.getAccessToken();
+      this.nextRequestAt = this.now() + REQUEST_INTERVAL_MS;
+      let response: Response;
+      try {
+        response = await this.fetcher(url, {
+          headers: { authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (error) {
+        const timedOut =
+          error instanceof Error &&
+          (error.name === "TimeoutError" || error.name === "AbortError");
+        throw new GmailMessageSourceError(
+          timedOut
+            ? `Timed out while ${operation} from Gmail. Check your connection and retry.`
+            : `Could not reach Gmail while ${operation}. Check your connection and retry.`,
+        );
+      }
+      if (!response.ok) {
+        const reason = await readGmailErrorReason(response);
+        const rateLimited =
+          response.status === 429 ||
+          (response.status === 403 &&
+            (reason === "rateLimitExceeded" ||
+              reason === "userRateLimitExceeded"));
+        if (rateLimited && attempt < MAX_RATE_LIMIT_RETRIES) {
+          const delay = Math.min(
+            1_000 * 2 ** attempt + Math.floor(this.random() * 1_000),
+            MAX_RETRY_DELAY_MS,
+          );
+          const retryAfter = readRetryAfter(
+            response.headers.get("retry-after"),
+            this.now(),
+          );
+          // Do not retry earlier than Google's requested delay, or keep a scan waiting indefinitely.
+          if (retryAfter <= MAX_RETRY_DELAY_MS) {
+            this.nextRequestAt = Math.max(
+              this.nextRequestAt,
+              this.now() + Math.max(delay, retryAfter),
+            );
+            continue;
+          }
+        }
+        throw new GmailMessageSourceError(
+          `Gmail returned HTTP ${response.status} while ${operation}${reason ? ` (reason: ${reason})` : ""}.${rateLimited ? " Automatic retries stopped. Wait a few minutes before checking the inbox again; the checkpoint was not advanced." : ""}`,
+        );
+      }
+      try {
+        return await response.json();
+      } catch {
+        throw new GmailMessageSourceError(
+          `Gmail returned a response that was not valid JSON while ${operation}.`,
+        );
+      }
     }
   }
+}
+
+function readRetryAfter(value: string | null, now: number): number {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : 0;
+}
+
+async function readGmailErrorReason(
+  response: Response,
+): Promise<string | null> {
+  if (!response.body) {
+    return null;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+
+    const payload: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!isRecord(payload) || !isRecord(payload.error)) {
+      return null;
+    }
+    const errors = payload.error.errors;
+    if (!Array.isArray(errors)) {
+      return null;
+    }
+    for (const error of errors) {
+      if (
+        isRecord(error) &&
+        typeof error.reason === "string" &&
+        GMAIL_ERROR_REASONS.has(error.reason)
+      ) {
+        return error.reason;
+      }
+    }
+  } catch {
+    // A malformed or unreadable provider response must not replace the safe HTTP error.
+  } finally {
+    reader.releaseLock();
+  }
+  return null;
 }
 
 function buildDateQuery(startMs: number, endMs: number): string {

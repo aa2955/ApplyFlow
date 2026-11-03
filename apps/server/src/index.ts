@@ -20,7 +20,9 @@ const gmailOAuth = oauthConfig
   ? new GmailOAuthService(oauthConfig, new SystemCredentialStore())
   : null;
 const messagePageSource = gmailOAuth
-  ? new GmailMessagePageSource(() => gmailOAuth.getAccessToken())
+  ? new GmailMessagePageSource(() => gmailOAuth.getAccessToken(), fetch, {
+      getStoredMessage: (messageId) => store.getSourceMessage(messageId),
+    })
   : undefined;
 const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
 const extractor = geminiApiKey
