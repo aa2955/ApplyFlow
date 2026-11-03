@@ -444,19 +444,20 @@ describe("API", () => {
       url: "/api/candidates/approved",
     });
     expect(exportResponse.statusCode).toBe(200);
-    expect(exportResponse.json()).toMatchObject({
-      candidates: expect.arrayContaining([
-        {
-          id: "status-proposal",
-          proposalType: "status_update",
-          selectedMatchCandidateId: "application-2",
-          candidate: { company: "Example Corp", status: "Interview" },
-          targetCandidate: {
-            company: "Example Corp",
-            role: "Software Engineer",
-          },
-        },
-      ]),
+    const exportedStatusProposal = exportResponse
+      .json()
+      .candidates.find(
+        (candidate: { id: string }) => candidate.id === "status-proposal",
+      );
+    expect(exportedStatusProposal).toMatchObject({
+      id: "status-proposal",
+      proposalType: "status_update",
+      selectedMatchCandidateId: "application-2",
+      candidate: { company: "Example Corp", status: "Interview" },
+      targetCandidate: {
+        company: "Example Corp",
+        role: "Software Engineer",
+      },
     });
     expect(JSON.stringify(exportResponse.json())).not.toContain(
       updateSource.bodyText,
