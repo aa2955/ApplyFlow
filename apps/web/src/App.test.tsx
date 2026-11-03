@@ -430,6 +430,17 @@ describe("App", () => {
 
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Check inbox" }));
+
+    expect(await screen.findByText("Gemini diagnosis")).toBeInTheDocument();
+    expect(
+      screen.getByText("Gemini returned whitespace only (3 characters)."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Last response: attempt 2 · finish reason: SAFETY · block reason: SAFETY · text parts: 1/,
+      ),
+    ).toBeInTheDocument();
+
     fireEvent.click(await screen.findByText(/Application received/));
 
     const preview = await screen.findByText(/whitespace-only; 3 characters/);
@@ -437,9 +448,7 @@ describe("App", () => {
     expect(preview.textContent).toContain("␠");
     expect(preview.textContent).toContain("⇥");
     expect(
-      screen.getByText(
-        /Attempt 2 · finish reason: SAFETY · block reason: SAFETY · text parts: 1/,
-      ),
+      screen.getByText(/Attempt 2 · finish reason: SAFETY/),
     ).toBeInTheDocument();
   });
 

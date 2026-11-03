@@ -8,6 +8,8 @@ const MAX_EMAIL_TEXT_LENGTH = 8_000;
 const MAX_RESPONSE_LENGTH = 12_000;
 const MAX_RESPONSE_PREVIEW_LENGTH = 4_000;
 const MAX_PROVIDER_RESPONSE_LENGTH = 64_000;
+const MAX_OUTPUT_TOKENS = 2_048;
+const RETRY_MAX_OUTPUT_TOKENS = 4_096;
 const MAX_FIELD_LENGTH = 1_000;
 const RELEVANCE_PATTERN =
   /\b(application|applied|applying|applicant|interview|assessment|offer|recruit(?:er|ing|ment)?|hiring|job|position|career|candidate|employment|resume|cv)\b/i;
@@ -229,7 +231,7 @@ export class GeminiExtractionService implements MessageExtractor {
     } catch (error) {
       throw new GeminiExtractionError(
         "gemini_invalid_response",
-        "Gemini returned malformed extraction data. The scan checkpoint was not advanced.",
+        `Gemini returned malformed extraction data (JSON syntax error: ${error instanceof Error ? error.message : "unknown parsing error"}). The scan checkpoint was not advanced.`,
         { cause: error },
         makeResponsePreview(text),
       );
@@ -281,7 +283,10 @@ export class GeminiExtractionService implements MessageExtractor {
             ],
             generationConfig: {
               temperature: 0,
-              maxOutputTokens: 1_536,
+              maxOutputTokens: retry
+                ? RETRY_MAX_OUTPUT_TOKENS
+                : MAX_OUTPUT_TOKENS,
+              thinkingConfig: { thinkingBudget: 0 },
               responseMimeType: "application/json",
               responseSchema: {
                 type: "OBJECT",

@@ -1054,6 +1054,31 @@ export default function App() {
             {error}
           </p>
         )}
+        {error && geminiOutputs.length > 0 && (
+          <div className="inline-status error-status" role="status">
+            <strong>Gemini diagnosis</strong>
+            <p>
+              Last response: attempt{" "}
+              {geminiOutputs[geminiOutputs.length - 1].attempt}
+              {" · "}finish reason:{" "}
+              {geminiOutputs[geminiOutputs.length - 1].finishReason ??
+                "not provided"}
+              {" · "}block reason:{" "}
+              {geminiOutputs[geminiOutputs.length - 1].blockReason ??
+                "not provided"}
+              {" · "}text parts:{" "}
+              {geminiOutputs[geminiOutputs.length - 1].textPartCount}
+            </p>
+            <p>
+              {geminiOutputs[geminiOutputs.length - 1].text.length === 0
+                ? "Gemini returned no text."
+                : geminiOutputs[geminiOutputs.length - 1].text.trim().length ===
+                    0
+                  ? `Gemini returned whitespace only (${geminiOutputs[geminiOutputs.length - 1].text.length} characters).`
+                  : "Gemini returned text, shown in the local-only response details below."}
+            </p>
+          </div>
+        )}
         {(geminiOutputs.length > 0 || omittedGeminiOutputCount > 0) && (
           <div className="gemini-response-preview">
             <h3>Gemini output (local only)</h3>

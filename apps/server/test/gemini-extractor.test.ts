@@ -93,7 +93,10 @@ describe("Gemini extraction", () => {
     const request = JSON.parse(requestBody) as {
       systemInstruction: { parts: Array<{ text: string }> };
       contents: Array<{ parts: Array<{ text: string }> }>;
-      generationConfig: { maxOutputTokens: number };
+      generationConfig: {
+        maxOutputTokens: number;
+        thinkingConfig: { thinkingBudget: number };
+      };
     };
     expect(request.systemInstruction.parts[0].text).toContain(
       "Set schemaVersion to the integer 2",
@@ -116,12 +119,15 @@ describe("Gemini extraction", () => {
     });
     expect(email.gmailMessageId).toBeUndefined();
     expect(apiKeyHeader).toBe("test-key");
-    expect(request.generationConfig.maxOutputTokens).toBe(1_536);
+    expect(request.generationConfig.maxOutputTokens).toBe(2_048);
+    expect(request.generationConfig.thinkingConfig.thinkingBudget).toBe(0);
   });
 
   it("logs malformed output and retries once with stricter formatting guidance", async () => {
     let requestCount = 0;
     let retryInstruction = "";
+    let firstAttemptMaxOutputTokens = 0;
+    let retryMaxOutputTokens = 0;
     const validResponse = JSON.stringify(extractionResult);
     const malformedResponse = '{"schemaVersion":2,';
     const onResponse = vi.fn();
@@ -131,9 +137,15 @@ describe("Gemini extraction", () => {
         requestCount += 1;
         const request = JSON.parse(String(init?.body)) as {
           systemInstruction: { parts: Array<{ text: string }> };
+          generationConfig: {
+            maxOutputTokens: number;
+            thinkingConfig: { thinkingBudget: number };
+          };
         };
+        expect(request.generationConfig.thinkingConfig.thinkingBudget).toBe(0);
         if (requestCount === 2) {
           retryInstruction = request.systemInstruction.parts[0].text;
+          retryMaxOutputTokens = request.generationConfig.maxOutputTokens;
           return Response.json({
             candidates: [
               {
@@ -143,6 +155,7 @@ describe("Gemini extraction", () => {
             ],
           });
         }
+        firstAttemptMaxOutputTokens = request.generationConfig.maxOutputTokens;
         return Response.json({
           candidates: [
             {
@@ -158,6 +171,8 @@ describe("Gemini extraction", () => {
       extractionResult,
     );
     expect(requestCount).toBe(2);
+    expect(firstAttemptMaxOutputTokens).toBe(2_048);
+    expect(retryMaxOutputTokens).toBe(4_096);
     expect(retryInstruction).toContain("return valid JSON only");
     expect(onResponse).toHaveBeenCalledTimes(2);
     expect(onResponse).toHaveBeenNthCalledWith(1, {
@@ -176,6 +191,28 @@ describe("Gemini extraction", () => {
       blockReason: null,
       textPartCount: 1,
     });
+  });
+
+  it("reports the JSON parser failure when both attempts are malformed", async () => {
+    const onResponse = vi.fn();
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          candidates: [
+            { content: { parts: [{ text: '{"schemaVersion":2,' }] } },
+          ],
+        }),
+    });
+
+    await expect(
+      extractor.extract(sourceMessage, onResponse),
+    ).rejects.toMatchObject({
+      code: "gemini_invalid_response",
+      message: expect.stringContaining("JSON syntax error:"),
+      responsePreview: '{"schemaVersion":2,',
+    });
+    expect(onResponse).toHaveBeenCalledTimes(2);
   });
 
   it("reports blocked responses with no text parts", async () => {
