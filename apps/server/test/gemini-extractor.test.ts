@@ -134,9 +134,7 @@ describe("Gemini extraction", () => {
           });
         }
         return Response.json({
-          candidates: [
-            { content: { parts: [{ text: malformedResponse }] } },
-          ],
+          candidates: [{ content: { parts: [{ text: malformedResponse }] } }],
         });
       },
     });
