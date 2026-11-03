@@ -111,33 +111,78 @@ describe("Gemini extraction", () => {
     });
     expect(email.gmailMessageId).toBeUndefined();
     expect(apiKeyHeader).toBe("test-key");
-    expect(request.generationConfig.maxOutputTokens).toBe(768);
+    expect(request.generationConfig.maxOutputTokens).toBe(1_536);
+  });
+
+  it("logs malformed output and retries once with stricter formatting guidance", async () => {
+    let requestCount = 0;
+    let retryInstruction = "";
+    const validResponse = JSON.stringify(extractionResult);
+    const malformedResponse = '{"schemaVersion":2,';
+    const onResponse = vi.fn();
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async (_input, init) => {
+        requestCount += 1;
+        const request = JSON.parse(String(init?.body)) as {
+          systemInstruction: { parts: Array<{ text: string }> };
+        };
+        if (requestCount === 2) {
+          retryInstruction = request.systemInstruction.parts[0].text;
+          return Response.json({
+            candidates: [{ content: { parts: [{ text: validResponse }] } }],
+          });
+        }
+        return Response.json({
+          candidates: [
+            { content: { parts: [{ text: malformedResponse }] } },
+          ],
+        });
+      },
+    });
+
+    await expect(
+      extractor.extract(sourceMessage, onResponse),
+    ).resolves.toEqual(extractionResult);
+    expect(requestCount).toBe(2);
+    expect(retryInstruction).toContain("return valid JSON only");
+    expect(onResponse).toHaveBeenCalledTimes(2);
+    expect(onResponse).toHaveBeenNthCalledWith(1, {
+      text: malformedResponse,
+      truncated: false,
+    });
+    expect(onResponse).toHaveBeenCalledWith({
+      text: validResponse,
+      truncated: false,
+    });
   });
 
   it("rejects malformed or unsupported extraction output", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    ...extractionResult,
+                    kind: "status_update",
+                    candidate: {
+                      ...extractionResult.candidate,
+                      status: "Maybe",
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
     const extractor = new GeminiExtractionService({
       apiKey: "test-key",
-      fetcher: async () =>
-        Response.json({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: JSON.stringify({
-                      ...extractionResult,
-                      kind: "status_update",
-                      candidate: {
-                        ...extractionResult.candidate,
-                        status: "Maybe",
-                      },
-                    }),
-                  },
-                ],
-              },
-            },
-          ],
-        }),
+      fetcher,
     });
 
     await expect(extractor.extract(sourceMessage)).rejects.toMatchObject({
@@ -155,6 +200,7 @@ describe("Gemini extraction", () => {
         "candidate.status must be one of Saved, Applied, Assessment, Interview, Offer, Rejected, Withdrawn, On Hold or null",
       ),
     });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("reports schema validation reasons without exposing email content", async () => {
