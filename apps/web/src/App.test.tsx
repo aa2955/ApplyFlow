@@ -266,8 +266,12 @@ describe("App", () => {
                   gmailMessageId: "gmail-message-1",
                   subject: "Application received",
                   receivedAt: "2026-10-29T12:00:00.000Z",
+                  attempt: 1,
                   text: '{"kind":"new_application"}',
                   truncated: false,
+                  finishReason: "STOP",
+                  blockReason: null,
+                  textPartCount: 1,
                 },
               ],
               omittedGeminiOutputCount: 0,
@@ -339,8 +343,12 @@ describe("App", () => {
                   gmailMessageId: "gmail-message-1",
                   subject: "Application received",
                   receivedAt: "2026-10-29T12:00:00.000Z",
+                  attempt: 1,
                   text: responsePreview,
                   truncated: false,
+                  finishReason: "STOP",
+                  blockReason: null,
+                  textPartCount: 1,
                 },
               ],
               omittedGeminiOutputCount: 0,
@@ -363,6 +371,76 @@ describe("App", () => {
     fireEvent.click(screen.getByText(/Application received/));
     expect(await screen.findByText(responsePreview)).toBeInTheDocument();
     expect(screen.getByText(/held in this page only/i)).toBeInTheDocument();
+  });
+
+  it("makes whitespace-only Gemini output and response metadata visible", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/settings") {
+          return Response.json({
+            settings: {
+              initialScanAt: "2026-10-01T04:00:00.000Z",
+              lastSuccessfulScanEndAt: null,
+              updatedAt: "2026-10-29T12:00:00.000Z",
+            },
+          });
+        }
+        if (url === "/api/scans/latest") {
+          return Response.json({ scan: null });
+        }
+        if (url === "/api/gmail/status") {
+          return Response.json({
+            available: true,
+            scanAvailable: true,
+            geminiConfigured: true,
+            status: "connected",
+          });
+        }
+        if (url === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
+        }
+        if (url === "/api/scans" && init?.method === "POST") {
+          return Response.json(
+            {
+              error:
+                "Gemini returned an empty response. The scan checkpoint was not advanced.",
+              geminiOutputs: [
+                {
+                  gmailMessageId: "gmail-message-1",
+                  subject: "Application received",
+                  receivedAt: "2026-10-29T12:00:00.000Z",
+                  attempt: 2,
+                  text: "\n \t",
+                  truncated: false,
+                  finishReason: "SAFETY",
+                  blockReason: "SAFETY",
+                  textPartCount: 1,
+                },
+              ],
+              omittedGeminiOutputCount: 0,
+            },
+            { status: 502 },
+          );
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check inbox" }));
+    fireEvent.click(await screen.findByText(/Application received/));
+
+    const preview = await screen.findByText(/whitespace-only; 3 characters/);
+    expect(preview.textContent).toContain("↵");
+    expect(preview.textContent).toContain("␠");
+    expect(preview.textContent).toContain("⇥");
+    expect(
+      screen.getByText(
+        /Attempt 2 · finish reason: SAFETY · block reason: SAFETY · text parts: 1/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it("edits and approves a status update only after selecting its ambiguous match", async () => {

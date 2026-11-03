@@ -65,6 +65,7 @@ describe("Gemini extraction", () => {
           candidates: [
             {
               content: { parts: [{ text: JSON.stringify(extractionResult) }] },
+              finishReason: "STOP",
             },
           ],
         });
@@ -81,8 +82,12 @@ describe("Gemini extraction", () => {
       ),
     ).resolves.toEqual(extractionResult);
     expect(onResponse).toHaveBeenCalledWith({
+      attempt: 1,
       text: JSON.stringify(extractionResult),
       truncated: false,
+      finishReason: "STOP",
+      blockReason: null,
+      textPartCount: 1,
     });
 
     const request = JSON.parse(requestBody) as {
@@ -130,11 +135,21 @@ describe("Gemini extraction", () => {
         if (requestCount === 2) {
           retryInstruction = request.systemInstruction.parts[0].text;
           return Response.json({
-            candidates: [{ content: { parts: [{ text: validResponse }] } }],
+            candidates: [
+              {
+                content: { parts: [{ text: validResponse }] },
+                finishReason: "STOP",
+              },
+            ],
           });
         }
         return Response.json({
-          candidates: [{ content: { parts: [{ text: malformedResponse }] } }],
+          candidates: [
+            {
+              content: { parts: [{ text: malformedResponse }] },
+              finishReason: "MAX_TOKENS",
+            },
+          ],
         });
       },
     });
@@ -146,12 +161,55 @@ describe("Gemini extraction", () => {
     expect(retryInstruction).toContain("return valid JSON only");
     expect(onResponse).toHaveBeenCalledTimes(2);
     expect(onResponse).toHaveBeenNthCalledWith(1, {
+      attempt: 1,
       text: malformedResponse,
       truncated: false,
+      finishReason: "MAX_TOKENS",
+      blockReason: null,
+      textPartCount: 1,
     });
     expect(onResponse).toHaveBeenCalledWith({
+      attempt: 2,
       text: validResponse,
       truncated: false,
+      finishReason: "STOP",
+      blockReason: null,
+      textPartCount: 1,
+    });
+  });
+
+  it("reports blocked responses with no text parts", async () => {
+    const onResponse = vi.fn();
+    const extractor = new GeminiExtractionService({
+      apiKey: "test-key",
+      fetcher: async () =>
+        Response.json({
+          promptFeedback: { blockReason: "SAFETY" },
+          candidates: [],
+        }),
+    });
+
+    await expect(
+      extractor.extract(sourceMessage, onResponse),
+    ).rejects.toMatchObject({
+      code: "gemini_invalid_response",
+      message: expect.stringContaining("empty response"),
+    });
+    expect(onResponse).toHaveBeenNthCalledWith(1, {
+      attempt: 1,
+      text: "",
+      truncated: false,
+      finishReason: null,
+      blockReason: "SAFETY",
+      textPartCount: 0,
+    });
+    expect(onResponse).toHaveBeenNthCalledWith(2, {
+      attempt: 2,
+      text: "",
+      truncated: false,
+      finishReason: null,
+      blockReason: "SAFETY",
+      textPartCount: 0,
     });
   });
 
@@ -310,8 +368,12 @@ describe("Gemini extraction", () => {
       responsePreviewTruncated: true,
     });
     expect(onResponse).toHaveBeenCalledWith({
+      attempt: 1,
       text: responseText.slice(0, 4_000),
       truncated: true,
+      finishReason: null,
+      blockReason: null,
+      textPartCount: 1,
     });
   });
 
