@@ -50,8 +50,12 @@ interface GeminiOutput {
   gmailMessageId: string;
   subject: string;
   receivedAt: string;
+  attempt: number;
   text: string;
   truncated: boolean;
+  finishReason: string | null;
+  blockReason: string | null;
+  textPartCount: number;
 }
 
 type ApplicationStatus =
@@ -1064,7 +1068,13 @@ export default function App() {
                   {output.subject || "Email"} —{" "}
                   {formatDateTime(output.receivedAt)}
                 </summary>
-                <pre>{output.text}</pre>
+                <p>
+                  Attempt {output.attempt} · finish reason:{" "}
+                  {output.finishReason ?? "not provided"} · block reason:{" "}
+                  {output.blockReason ?? "not provided"} · text parts:{" "}
+                  {output.textPartCount}
+                </p>
+                <pre>{formatGeminiResponseText(output.text)}</pre>
                 {output.truncated && (
                   <p>The response was truncated to 4,000 characters.</p>
                 )}
@@ -1657,4 +1667,25 @@ function formatDateTime(timestamp: string): string {
     dateStyle: "medium",
     timeStyle: "short",
   });
+}
+
+function formatGeminiResponseText(text: string): string {
+  const characters = Array.from(text);
+  if (characters.length === 0) {
+    return "(empty response; 0 characters)";
+  }
+  if (!characters.every((character) => /\s/u.test(character))) {
+    return text;
+  }
+
+  const visibleWhitespace = characters
+    .map((character) => {
+      if (character === " ") return "␠";
+      if (character === "\t") return "⇥";
+      if (character === "\n") return "↵\n";
+      if (character === "\r") return "␍";
+      return `⟦U+${character.codePointAt(0)!.toString(16).toUpperCase()}⟧`;
+    })
+    .join("");
+  return `${visibleWhitespace}\n(whitespace-only; ${characters.length} characters)`;
 }

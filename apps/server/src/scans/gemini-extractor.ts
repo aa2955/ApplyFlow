@@ -63,8 +63,17 @@ class GeminiResponseTooLargeError extends Error {}
 export interface MessageExtractor {
   extract(
     message: SourceMessage,
-    onResponse?: (response: { text: string; truncated: boolean }) => void,
+    onResponse?: (response: GeminiResponseDiagnostic) => void,
   ): Promise<ExtractionResult | null>;
+}
+
+export interface GeminiResponseDiagnostic {
+  attempt: number;
+  text: string;
+  truncated: boolean;
+  finishReason: string | null;
+  blockReason: string | null;
+  textPartCount: number;
 }
 
 export interface GeminiExtractionOptions {
@@ -90,11 +99,16 @@ export class GeminiExtractionService implements MessageExtractor {
 
   async extract(
     message: SourceMessage,
-    onResponse?: (response: { text: string; truncated: boolean }) => void,
+    onResponse?: (response: GeminiResponseDiagnostic) => void,
   ): Promise<ExtractionResult | null> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.extractOnce(message, onResponse, attempt > 0);
+        return await this.extractOnce(
+          message,
+          onResponse,
+          attempt > 0,
+          attempt + 1,
+        );
       } catch (error) {
         if (
           attempt === 0 &&
@@ -110,9 +124,9 @@ export class GeminiExtractionService implements MessageExtractor {
 
   private async extractOnce(
     message: SourceMessage,
-    onResponse:
-      ((response: { text: string; truncated: boolean }) => void) | undefined,
+    onResponse: ((response: GeminiResponseDiagnostic) => void) | undefined,
     retry: boolean,
+    attempt: number,
   ): Promise<ExtractionResult | null> {
     const body = message.bodyText.slice(0, MAX_EMAIL_TEXT_LENGTH);
     const snippet = message.snippet.slice(0, 1_000);
@@ -185,10 +199,15 @@ export class GeminiExtractionService implements MessageExtractor {
       );
     }
 
-    const text = readResponseText(payload);
-    if (text) {
-      onResponse?.(makeResponsePreview(text));
-    }
+    const responseDetails = readResponseDetails(payload);
+    const text = responseDetails.text;
+    onResponse?.({
+      attempt,
+      ...makeResponsePreview(text),
+      finishReason: responseDetails.finishReason,
+      blockReason: responseDetails.blockReason,
+      textPartCount: responseDetails.textPartCount,
+    });
     if (!text) {
       throw new GeminiExtractionError(
         "gemini_invalid_response",
@@ -306,24 +325,40 @@ export class GeminiExtractionService implements MessageExtractor {
   }
 }
 
-function readResponseText(payload: unknown): string | null {
-  if (!isRecord(payload) || !Array.isArray(payload.candidates)) {
-    return null;
-  }
-  const first = payload.candidates[0];
-  if (!isRecord(first) || !isRecord(first.content)) {
-    return null;
-  }
-  const parts = first.content.parts;
-  if (!Array.isArray(parts)) {
-    return null;
-  }
-  const text = parts
+function readResponseDetails(payload: unknown): {
+  text: string;
+  textPartCount: number;
+  finishReason: string | null;
+  blockReason: string | null;
+} {
+  const promptFeedback =
+    isRecord(payload) && isRecord(payload.promptFeedback)
+      ? payload.promptFeedback
+      : null;
+  const candidates =
+    isRecord(payload) && Array.isArray(payload.candidates)
+      ? payload.candidates
+      : [];
+  const first = candidates[0];
+  const content =
+    isRecord(first) && isRecord(first.content) ? first.content : null;
+  const parts = content && Array.isArray(content.parts) ? content.parts : [];
+  const textParts = parts
     .filter((part): part is Record<string, unknown> => isRecord(part))
     .map((part) => part.text)
-    .filter((part): part is string => typeof part === "string")
-    .join("");
-  return text || null;
+    .filter((part): part is string => typeof part === "string");
+  return {
+    text: textParts.join(""),
+    textPartCount: textParts.length,
+    finishReason:
+      isRecord(first) && typeof first.finishReason === "string"
+        ? first.finishReason.slice(0, 100)
+        : null,
+    blockReason:
+      promptFeedback && typeof promptFeedback.blockReason === "string"
+        ? promptFeedback.blockReason.slice(0, 100)
+        : null,
+  };
 }
 
 async function readBoundedResponseText(

@@ -99,7 +99,14 @@ describe("API", () => {
       },
       extractor: {
         async extract(_message, onResponse) {
-          onResponse?.({ text: '{"schemaVersion":1}', truncated: false });
+          onResponse?.({
+            attempt: 1,
+            text: '{"schemaVersion":1}',
+            truncated: false,
+            finishReason: "STOP",
+            blockReason: null,
+            textPartCount: 1,
+          });
           throw new GeminiExtractionError(
             "gemini_invalid_response",
             "Gemini returned extraction data that failed validation.",
@@ -123,8 +130,12 @@ describe("API", () => {
           gmailMessageId: message.gmailMessageId,
           subject: message.subject,
           receivedAt: message.receivedAt,
+          attempt: 1,
           text: '{"schemaVersion":1}',
           truncated: false,
+          finishReason: "STOP",
+          blockReason: null,
+          textPartCount: 1,
         },
       ],
     });
@@ -643,8 +654,12 @@ describe("API", () => {
       extractor: {
         async extract(_message, onResponse) {
           onResponse?.({
+            attempt: 1,
             text: '{"kind":"new_application"}',
             truncated: false,
+            finishReason: "STOP",
+            blockReason: null,
+            textPartCount: 1,
           });
           return null;
         },
@@ -661,8 +676,12 @@ describe("API", () => {
           gmailMessageId: message.gmailMessageId,
           subject: message.subject,
           receivedAt: message.receivedAt,
+          attempt: 1,
           text: '{"kind":"new_application"}',
           truncated: false,
+          finishReason: "STOP",
+          blockReason: null,
+          textPartCount: 1,
         },
       ],
       omittedGeminiOutputCount: 0,

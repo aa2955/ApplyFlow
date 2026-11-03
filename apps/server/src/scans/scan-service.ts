@@ -6,6 +6,7 @@ import {
 } from "../storage/local-store.js";
 import {
   GeminiExtractionError,
+  type GeminiResponseDiagnostic,
   type MessageExtractor,
 } from "./gemini-extractor.js";
 import { GmailMessageSourceError } from "./gmail-message-source.js";
@@ -29,12 +30,10 @@ export interface ScanResult {
   omittedGeminiOutputCount: number;
 }
 
-export interface GeminiOutput {
+export interface GeminiOutput extends GeminiResponseDiagnostic {
   gmailMessageId: string;
   subject: string;
   receivedAt: string;
-  text: string;
-  truncated: boolean;
 }
 
 export class ScanNotConfiguredError extends Error {
