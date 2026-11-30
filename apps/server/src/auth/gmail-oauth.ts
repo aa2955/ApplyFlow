@@ -67,6 +67,15 @@ export class GmailNotConnectedError extends Error {
   }
 }
 
+export class GmailReconnectRequiredError extends Error {
+  constructor(
+    message = "Your Gmail authorization expired or was revoked. Reconnect Gmail and try again.",
+  ) {
+    super(message);
+    this.name = "GmailReconnectRequiredError";
+  }
+}
+
 export class InvalidGmailAddressError extends Error {
   constructor() {
     super("Enter a valid email address for the Google sign-in hint.");
@@ -191,7 +200,18 @@ export class GmailOAuthService {
 
     const client = this.createClient();
     client.setCredentials(parseStoredCredentials(stored));
-    const { token } = await client.getAccessToken();
+    let token: string | null | undefined;
+    try {
+      const response = await client.getAccessToken();
+      token = response.token;
+    } catch (error) {
+      if (isInvalidOAuthTokenError(error)) {
+        await this.credentialStore.delete().catch(() => undefined);
+        this.lastStatus = "error";
+        throw new GmailReconnectRequiredError();
+      }
+      throw error;
+    }
     if (!token) {
       throw new Error("Google did not return a usable Gmail access token.");
     }
@@ -218,7 +238,13 @@ export class GmailOAuthService {
 
     if (credentials.refresh_token) {
       const client = this.createClient();
-      await client.revokeToken(credentials.refresh_token);
+      try {
+        await client.revokeToken(credentials.refresh_token);
+      } catch (error) {
+        if (!isInvalidOAuthTokenError(error)) {
+          throw error;
+        }
+      }
     }
 
     await this.credentialStore.delete();
@@ -344,6 +370,33 @@ export function getGoogleOAuthConfig(
   }
 
   return { clientId, clientSecret };
+}
+
+export function isInvalidOAuthTokenError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const candidate = error as {
+    message?: string;
+    response?: { data?: unknown };
+    data?: unknown;
+  };
+  const message =
+    typeof candidate.message === "string" ? candidate.message.toLowerCase() : "";
+  const data = candidate.response?.data ?? candidate.data;
+  const dataError =
+    data &&
+    typeof data === "object" &&
+    "error" in data &&
+    typeof (data as { error?: unknown }).error === "string"
+      ? (data as { error: string }).error.toLowerCase()
+      : "";
+  return (
+    message.includes("invalid_grant") ||
+    message.includes("invalid_token") ||
+    dataError === "invalid_grant" ||
+    dataError === "invalid_token"
+  );
 }
 
 function parseStoredCredentials(value: string): Credentials {

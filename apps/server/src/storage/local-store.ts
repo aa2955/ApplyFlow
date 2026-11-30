@@ -34,6 +34,9 @@ export interface StoredScanRun extends ScanRun {
   status: ScanRunStatus;
   completedAt: string | null;
   failureCode: string | null;
+  totalMessages: number;
+  processedMessages: number;
+  currentStage: string;
 }
 
 export interface SourceMessage {
@@ -163,7 +166,10 @@ export class LocalStore {
                 window_end AS windowEnd,
                 status,
                 completed_at AS completedAt,
-                failure_code AS failureCode
+                failure_code AS failureCode,
+                total_messages AS totalMessages,
+                processed_messages AS processedMessages,
+                current_stage AS currentStage
          FROM scan_runs
          ORDER BY started_at DESC, id DESC
          LIMIT 1`,
@@ -273,6 +279,21 @@ export class LocalStore {
       }
       return inserted;
     })();
+  }
+
+  updateScanProgress(
+    scanId: string,
+    totalMessages: number,
+    processedMessages: number,
+    currentStage: string,
+  ): void {
+    this.database
+      .prepare(
+        `UPDATE scan_runs
+         SET total_messages = ?, processed_messages = ?, current_stage = ?
+         WHERE id = ? AND status = 'running'`,
+      )
+      .run(totalMessages, processedMessages, currentStage, scanId);
   }
 
   completeScan(scanId: string, completedAt: string): void {

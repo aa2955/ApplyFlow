@@ -20,7 +20,8 @@ limited to the minimum required.
 
 ## Confirmed product requirements
 
-- Gmail access is read-only and the user starts each scan.
+- Gmail access is read-only, bounded by date and job-related search queries
+  (not a full inbox ingest), and the user explicitly starts each scan.
 - The first scan begins at a date chosen during setup. Later scans resume from
   the last successfully completed checkpoint through the scan time.
 - The initial date can be edited until the first successful scan; afterward it
@@ -87,15 +88,17 @@ libraries should be behind adapters so their provider-specific details do not
 leak into the UI or application workflows.
 
 The current implementation includes editable local scan-date setup until its
-first successful scan, Gmail read-only OAuth, scan orchestration through an
-injectable paged-message source, Gmail API pagination and message normalization,
-privacy-filtered Gemini extraction with validated versioned results,
-conservative status-update matching, local candidate persistence, checkpoint
-handling, startup recovery, and a candidate-review UI. The UI shows source
-email context and match evidence, supports editing, and records explicit
-approval or dismissal decisions. Ambiguous status updates require choosing an
-approved application; unmatched updates cannot be approved. Approved
-applications can be exported from Chrome or Edge directly to the
+first successful scan, Gmail read-only OAuth, two-phase scan orchestration
+through an injectable paged-message source, Gmail API pagination and message
+normalization, real-time scan progress tracking (stage, total, and processed
+message counts), privacy-filtered Gemini extraction with validated versioned
+results, conservative status-update matching, local candidate persistence,
+checkpoint handling, startup recovery, and a candidate-review UI. The UI
+polls active scan progress every second to render a live percentage progress bar,
+shows source email context and match evidence, supports editing, and records
+explicit approval or dismissal decisions. Ambiguous status updates require
+choosing an approved application; unmatched updates cannot be approved.
+Approved applications can be exported from Chrome or Edge directly to the
 user-selected `.xlsx` workbook. The browser remembers the selected directory
 handle in IndexedDB and writes to the selected file after explicit user action.
 Gmail message retrieval is enabled only after a user-authorized OAuth
@@ -115,8 +118,9 @@ connection.
   status-update events; status updates are matched against approved
   applications using company/role evidence and retain an explainable match
   result. The API key remains server-side.
-- **SQLite persistence:** settings, scan history/checkpoints, deduplicated
-  fetched messages, and review candidates.
+- **SQLite persistence:** settings, scan history/checkpoints, atomic scan
+  progress metrics (stage, total and processed counts), deduplicated fetched
+  messages, and review candidates.
 - **Workbook adapter:** use the browser's File System Access API and ExcelJS
   to read the selected `.xlsx`, append or update only approved changes while
   preserving styles and table ranges, and write changes directly to the
@@ -157,8 +161,15 @@ flowchart TD
 1. The user configures the initial scan date and Gmail integration.
 2. The user chooses **Check inbox**. The API determines the scan window from
    the initial date or the last successful checkpoint.
-3. The Gmail adapter fetches messages. Fetched messages are stored locally
-   using Gmail message IDs, so retries do not duplicate them.
+3. The scan executes in two distinct phases:
+   - **Phase 1 (Listing)**: The Gmail adapter lists all relevant messages in
+     the bounded scan window and records `total_messages` with the stage set
+     to `extracting`.
+   - **Phase 2 (Extracting & Progress Tracking)**: The extractor iterates
+     through messages sequentially. Fetched messages are stored locally
+     deduplicated by Gmail message ID, and `processed_messages` is updated
+     atomically after each message is handled. The frontend polls scan status
+     every second to render live percentage progress.
 4. The extraction adapter filters messages locally, processes likely relevant
    messages, and persists versioned results and proposals for review.
    Attachments and unrelated messages are not sent to Gemini. Later status

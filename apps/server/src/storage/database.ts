@@ -103,6 +103,11 @@ const migrations = [
       ADD COLUMN selected_match_candidate_id TEXT
         REFERENCES application_candidates(id);
   `,
+  `
+    ALTER TABLE scan_runs ADD COLUMN total_messages INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE scan_runs ADD COLUMN processed_messages INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE scan_runs ADD COLUMN current_stage TEXT NOT NULL DEFAULT 'listing';
+  `,
 ];
 
 export type ApplyFlowDatabase = Database.Database;

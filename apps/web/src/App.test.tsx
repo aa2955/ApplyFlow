@@ -556,6 +556,63 @@ describe("App", () => {
     );
     expect(screen.queryByText("Application received")).toBeNull();
   });
+
+  it("updates Gmail connection status to error and surfaces message when scan reports expired authorization", async () => {
+    let gmailStatusCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/settings") {
+          return Response.json({
+            settings: {
+              initialScanAt: "2026-10-01T04:00:00.000Z",
+              lastSuccessfulScanEndAt: null,
+              updatedAt: "2026-10-29T12:00:00.000Z",
+            },
+          });
+        }
+        if (url === "/api/scans/latest") {
+          return Response.json({ scan: null });
+        }
+        if (url === "/api/gmail/status") {
+          gmailStatusCalls += 1;
+          return Response.json({
+            available: true,
+            scanAvailable: true,
+            geminiConfigured: true,
+            status: gmailStatusCalls > 1 ? "error" : "connected",
+          });
+        }
+        if (url === "/api/candidates") {
+          return Response.json(emptyCandidateQueue());
+        }
+        if (url === "/api/scans" && init?.method === "POST") {
+          return Response.json(
+            {
+              error:
+                "Your Gmail authorization expired or was revoked. Reconnect Gmail and try again.",
+            },
+            { status: 409 },
+          );
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check inbox" }));
+
+    expect(
+      await screen.findByText(
+        "Your Gmail authorization expired or was revoked. Reconnect Gmail and try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Needs attention")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Connect Gmail" }),
+    ).toBeInTheDocument();
+  });
 });
 
 function emptyCandidateQueue() {

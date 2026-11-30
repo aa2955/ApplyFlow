@@ -28,6 +28,9 @@ interface ScanRun {
   status: "running" | "completed" | "failed";
   completedAt: string | null;
   failureCode: string | null;
+  totalMessages: number;
+  processedMessages: number;
+  currentStage: string;
 }
 
 interface GmailStatus {
@@ -177,6 +180,16 @@ export default function App() {
   const [geminiOutputs, setGeminiOutputs] = useState<GeminiOutput[]>([]);
   const [omittedGeminiOutputCount, setOmittedGeminiOutputCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isScanning) {
+      return;
+    }
+    const interval = setInterval(() => {
+      void refreshLatestScan();
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isScanning]);
   const successfulCheckpoint =
     settings?.lastSuccessfulScanEndAt ??
     (latestScan?.status === "completed" ? latestScan.windowEnd : null);
@@ -431,8 +444,19 @@ export default function App() {
             : 0,
         );
         await refreshLatestScan();
+        try {
+          const statusRes = await fetch("/api/gmail/status");
+          if (statusRes.ok) {
+            const status = (await statusRes.json()) as GmailStatus;
+            setGmailStatus(status);
+          }
+        } catch {
+          // ignore
+        }
         throw new Error(
-          "error" in body ? body.error : "The inbox scan could not start.",
+          "error" in body && typeof body.error === "string"
+            ? body.error
+            : "The inbox scan could not start.",
         );
       }
 
@@ -1044,10 +1068,20 @@ export default function App() {
         </p>
 
         {isScanning && (
-          <p className="inline-status" role="status">
-            Scan in progress. Your saved checkpoint will update only after all
-            fetched messages and extraction results are safely stored.
-          </p>
+          <div className="inline-status" role="status">
+            <p>
+              Scan in progress ({latestScan?.totalMessages ? `${Math.round((latestScan.processedMessages / Math.max(1, latestScan.totalMessages)) * 100)}%` : "listing..."}):
+              Processed {latestScan?.processedMessages ?? 0} of {latestScan?.totalMessages ?? 0} messages.
+            </p>
+            <div style={{ background: "#e2e8f0", borderRadius: "4px", height: "8px", width: "100%", marginTop: "8px", overflow: "hidden" }}>
+              <div style={{
+                background: "#2563eb",
+                height: "100%",
+                width: `${latestScan?.totalMessages ? (latestScan.processedMessages / latestScan.totalMessages) * 100 : 0}%`,
+                transition: "width 0.3s ease",
+              }} />
+            </div>
+          </div>
         )}
         {error && (
           <p className="inline-status error-status" role="alert">

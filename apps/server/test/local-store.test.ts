@@ -36,22 +36,22 @@ describe("local persistence", () => {
     const databasePath = join(directory, "nested", "applyflow.sqlite");
     const database = openApplyFlowDatabase(databasePath);
 
-    expect(database.pragma("user_version", { simple: true })).toBe(4);
+    expect(database.pragma("user_version", { simple: true })).toBe(5);
     database.close();
 
     const reopened = openApplyFlowDatabase(databasePath);
-    expect(reopened.pragma("user_version", { simple: true })).toBe(4);
+    expect(reopened.pragma("user_version", { simple: true })).toBe(5);
     reopened.close();
   });
 
   it("rejects a database schema created by a newer application version", () => {
     const databasePath = join(directory, "future.sqlite");
     const database = openApplyFlowDatabase(databasePath);
-    database.pragma("user_version = 5");
+    database.pragma("user_version = 6");
     database.close();
 
     expect(() => openApplyFlowDatabase(databasePath)).toThrow(
-      "Database schema version 5 is newer than this application supports.",
+      "Database schema version 6 is newer than this application supports.",
     );
   });
 

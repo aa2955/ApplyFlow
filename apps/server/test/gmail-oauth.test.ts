@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   GMAIL_READONLY_SCOPE,
   GmailOAuthService,
+  GmailReconnectRequiredError,
   getGoogleOAuthConfig,
   type OAuthClient,
 } from "../src/auth/gmail-oauth.js";
@@ -217,6 +218,53 @@ describe("Gmail OAuth", () => {
     expect(await credentialStore.read()).toBe(stored);
   });
 
+  it("cleans up dead credentials and throws GmailReconnectRequiredError when refresh token has expired (invalid_grant)", async () => {
+    const error = new Error("invalid_grant");
+    (error as unknown as { response: { data: unknown; status: number } }).response = {
+      data: { error: "invalid_grant" },
+      status: 400,
+    };
+    const { credentialStore, createService } = createOAuthHarness({
+      getAccessTokenFailure: error,
+    });
+    service = createService();
+    await credentialStore.write(
+      JSON.stringify({ refresh_token: "expired-refresh-token" }),
+    );
+
+    await expect(service.getAccessToken()).rejects.toThrow(
+      GmailReconnectRequiredError,
+    );
+    expect(await credentialStore.read()).toBeNull();
+    expect(await service.getStatus()).toEqual({
+      available: true,
+      status: "error",
+    });
+  });
+
+  it("disconnects cleanly when the refresh token is already revoked or invalid (invalid_token)", async () => {
+    const error = new Error("invalid_token");
+    (error as unknown as { response: { data: unknown; status: number } }).response = {
+      data: { error: "invalid_token" },
+      status: 400,
+    };
+    const { credentialStore, createService } = createOAuthHarness({
+      revokeTokenError: error,
+    });
+    service = createService();
+    await credentialStore.write(
+      JSON.stringify({ refresh_token: "already-revoked-token" }),
+    );
+
+    await service.disconnect();
+
+    expect(await credentialStore.read()).toBeNull();
+    expect(await service.getStatus()).toEqual({
+      available: true,
+      status: "disconnected",
+    });
+  });
+
   it("requires both local OAuth client values but accepts neither when unconfigured", () => {
     expect(getGoogleOAuthConfig({})).toBeNull();
     expect(() =>
@@ -235,6 +283,8 @@ function createOAuthHarness(
   options: {
     refreshToken?: string;
     revokeFailure?: boolean;
+    getAccessTokenFailure?: Error;
+    revokeTokenError?: Error;
   } = {},
 ) {
   const credentialStore = new MemoryCredentialStore();
@@ -284,11 +334,17 @@ function createOAuthHarness(
       this.credentials = credentials;
     },
     async getAccessToken() {
+      if (options.getAccessTokenFailure) {
+        throw options.getAccessTokenFailure;
+      }
       this.credentials.access_token = "access-token-secret";
       return { token: "access-token-secret" };
     },
     async revokeToken(token) {
       this.revokedToken = token;
+      if (options.revokeTokenError) {
+        throw options.revokeTokenError;
+      }
       if (options.revokeFailure) {
         throw new Error("Google revoke failed.");
       }

@@ -8,8 +8,10 @@ import {
 } from "./scans/scan-service.js";
 import {
   AuthorizationInProgressError,
-  InvalidGmailAddressError,
+  GmailNotConnectedError,
   GmailOAuthService,
+  GmailReconnectRequiredError,
+  InvalidGmailAddressError,
 } from "./auth/gmail-oauth.js";
 import {
   CandidateMatchResolutionError,
@@ -370,6 +372,20 @@ export function createApp(options: AppOptions = {}) {
           return reply.code(409).send({ error: error.message });
         }
         if (error instanceof ScanExecutionError) {
+          if (
+            error.cause instanceof GmailReconnectRequiredError ||
+            error.cause instanceof GmailNotConnectedError
+          ) {
+            request.log.warn(
+              { scanId: error.scanId, causeName: error.cause.name },
+              "Inbox scan stopped: Gmail reconnection required",
+            );
+            return reply.code(409).send({
+              error: error.cause.message,
+              scanId: error.scanId,
+            });
+          }
+
           request.log.error(
             {
               scanId: error.scanId,

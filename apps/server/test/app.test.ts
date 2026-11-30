@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { GmailOAuthService } from "../src/auth/gmail-oauth.js";
+import {
+  GmailOAuthService,
+  GmailReconnectRequiredError,
+} from "../src/auth/gmail-oauth.js";
 import { GeminiExtractionError } from "../src/scans/gemini-extractor.js";
 import { GmailMessageSourceError } from "../src/scans/gmail-message-source.js";
 import {
@@ -172,6 +175,38 @@ describe("API", () => {
     expect(store.getLatestScanRun()).toMatchObject({
       status: "failed",
       failureCode: "gmail_source_error",
+    });
+    expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
+  });
+
+  it("stops scan with 409 and records gmail_auth_expired when Gmail authorization expires", async () => {
+    store = openLocalStore(join(directory, "applyflow.sqlite"));
+    store.initializeSettings(initialScanAt, message.receivedAt);
+    const app = createApp({
+      store,
+      messagePageSource: {
+        async *fetchPages() {
+          yield [];
+          throw new GmailReconnectRequiredError();
+        },
+      },
+      extractor: {
+        async extract() {
+          return null;
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({ method: "POST", url: "/api/scans" });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toContain(
+      "authorization expired or was revoked",
+    );
+    expect(store.getLatestScanRun()).toMatchObject({
+      status: "failed",
+      failureCode: "gmail_auth_expired",
     });
     expect(store.getSettings()?.lastSuccessfulScanEndAt).toBeNull();
   });
