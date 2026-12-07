@@ -1,0 +1,35 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+*.pem
+*.key
+
+# Local application data and user workbooks
+/local-data/
+/workbooks/
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+~$*.xls*
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# AI assistant / local memory bank
+.clinerules/
+memory-bank/
